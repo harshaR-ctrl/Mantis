@@ -5,6 +5,12 @@ grant of authority, every hand-off between agents, and every payment request is 
 post-quantum cryptography**. A payment goes through only when the whole chain of signatures is valid and the exact
 signed request is unchanged.
 
+**In simple words:** you give your AI assistant a signed note saying "you may spend up to ₹50,000 on office
+equipment from Vendor-A". MANTIS is the cashier. Before paying, it checks every signature on that note and on the
+payment request, using new signatures that even a future quantum computer cannot fake. If anything was changed, is
+over the limit, or is not allowed, it refuses and says why. If everything is valid but looks odd (say, "gift cards"),
+it holds the payment until you say yes or no.
+
 ## The problem
 
 AI agents now negotiate, delegate to other agents, and start payments. Two things break today's trust model:
@@ -31,7 +37,7 @@ The post-quantum operations are real, not simulated. They come from the `pqcrypt
 implementations), behind a swappable adapter that also supports Open Quantum Safe's `liboqs`. Sizes match the
 standards: ML-DSA-65 public key 1,952 B, signature 3,309 B; ML-KEM-768 public key 1,184 B, ciphertext 1,088 B.
 A development-only mock backend exists for machines without a PQC library. It is refused unless explicitly enabled,
-and the dashboard then shows a red "not post-quantum" banner.
+and the dashboard then shows a red "Test mode: not quantum-safe" banner.
 
 ## How a payment is authorized
 
@@ -76,7 +82,6 @@ cannot be forged:
 - double-ruled panels framed in guilloché linework (drawn live as SVG curves)
 - a microprint rule of the algorithm names
 - verdicts that appear as stamped impressions
-- every signature carries a serial number taken from its SHA3-256 fingerprint
 
 All text is written for a non-technical viewer: plain words ("owner's permission", "locked tunnel", "fingerprint"),
 big headline numbers, and algorithm names kept as small labels. It has four tabs:
@@ -170,6 +175,8 @@ mantis> run all                            every demonstration scenario
 | Split a large payment into small ones | Cumulative budget per mandate and per delegation |
 | Rewrite history in the database | SHA3-256 hash chain verification |
 | Tamper with a session message | AES-256-GCM authentication with session-bound AAD |
+| Pay for something the owner never approved (e.g. gift cards) | AI checker: reason does not match the signed purpose → on hold |
+| Several payments in quick succession | AI checker: repeat-payment signal and trained model → on hold |
 
 ## Technology
 
