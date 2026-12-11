@@ -166,6 +166,14 @@ on a clock). Rupees are converted at a fixed ₹90 per euro.
 guessing.** It learned two real patterns: tiny "card test" charges, and large payments in the early hours. Amount and
 time alone cannot spot most fraud, which is why the AI checker only puts payments **on hold** and never decides alone.
 
+**Explanations (SHAP).** Every AI score comes with SHAP values (TreeExplainer, exact for tree models): each input's
+share of the push toward "unusual" or "normal". For example, a ₹25,000 payment at 23:00 scores 53/100 on the
+real-data model, with the amount pushing 63% and the late hour 37% toward unusual; a ₹2,000 payment's amount pushes
+64% toward normal. The dashboard draws this as left/right bars in the AI step of every payment, and the Home tab shows
+what each model relies on overall (real-data model: time of day 52%, amount 48%). The explainers are built during
+`mantis train` and stored inside the signed model file, so the gateway never builds them at startup. Explanations are
+display only: a SHAP failure never changes a decision.
+
 Because the result depends on the hour, `MANTIS_RISK_HOUR` can pin it; the tests pin 14:00 so they give the same result
 at any time. A large payment at 3 a.m. may go on hold in a live demo.
 
@@ -206,10 +214,10 @@ mantis> run all                            every demonstration scenario
 
 ## Technology
 
-- **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), joblib
+- **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), SHAP, joblib
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
 - **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
-- **Tests:** 92 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
+- **Tests:** 101 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
   scenario, the dashboard's demo endpoints and the model training
 
 ## Running it (Windows)

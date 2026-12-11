@@ -48,6 +48,10 @@ REAL_FEATURES = ["log_amount_eur", "hour_sin", "hour_cos"]
 REAL_SAMPLE_CHOICES = (256, 1024, 4096)
 INR_PER_EUR = 90.0  # shortcut: fixed rate; the real data is in euros
 
+# SHAP: each feature's contribution, in plain words. Positive "push" means toward unusual.
+PATTERN_GROUPS = {"Share of the budget": [0], "Other payments in the last 10 minutes": [1], "Time since the last payment": [2]}
+REAL_GROUPS = {"Amount": [0], "Time of day": [1, 2]}  # sin and cos of the hour are one idea
+
 
 def normal_payments(n, rng):
     """Moderate amounts, rarely more than one recent payment, long gaps (or none today)."""
@@ -232,11 +236,40 @@ def download_ulb(path=ULB_PATH):
     tmp.replace(path)
 
 
+# ---------- SHAP explanations ----------
+def expected_path_length(forest, X):
+    """What SHAP's TreeExplainer explains for an Isolation Forest: the average depth at which a payment is isolated.
+    Shorter means more unusual, so a negative SHAP value pushes toward unusual."""
+    n = forest.max_samples_
+    c = 2 * (np.log(n - 1) + np.euler_gamma) - 2 * (n - 1) / n
+    return -c * np.log2(-forest.score_samples(X))
+
+
+def build_explainers(models):
+    import shap
+    return {name: shap.TreeExplainer(models[name]) for name in ("pattern", "amount_time")}
+
+
+def grouped_push(values, groups):
+    """Each feature's share of the total push, signed: + toward unusual, - toward normal. Shares' sizes sum to 1."""
+    raw = {k: -float(sum(values[i] for i in idx)) for k, idx in groups.items()}
+    total = sum(abs(v) for v in raw.values()) or 1.0
+    return {k: v / total for k, v in raw.items()}
+
+
+def importance(explainer, X, groups):
+    """Mean size of each feature's SHAP contribution over a sample, as shares of 1: what the model relies on most."""
+    vals = explainer(X).values
+    raw = {k: float(np.abs(vals[:, idx].sum(axis=1)).mean()) for k, idx in groups.items()}
+    total = sum(raw.values()) or 1.0
+    return {k: v / total for k, v in raw.items()}
+
+
 def manifest_path(path):
     return Path(path).with_suffix(".manifest.json")
 
 
-def train(path=MODEL_PATH, threshold=60, key_path=KEY_PATH, pub_path=PUB_PATH, ulb_path=ULB_PATH):
+def train(path=MODEL_PATH, threshold=60, key_path=KEY_PATH, pub_path=PUB_PATH, ulb_path=ULB_PATH, explain=True):
     """Train both models, save them, and sign a manifest of the result. Refuses a signing key that differs from the
     pinned one, and refuses to run without the real dataset."""
     path, pub_path, ulb_path = Path(path), Path(pub_path), Path(ulb_path)
@@ -250,8 +283,18 @@ def train(path=MODEL_PATH, threshold=60, key_path=KEY_PATH, pub_path=PUB_PATH, u
         raise FileNotFoundError(f"real dataset not found at {ulb_path}; run `.\\mantis train`, which downloads it")
     forest, info = fit(threshold)
     real_forest, info["real_data"] = fit_real(ulb_path, threshold)
+    models = {"pattern": forest, "amount_time": real_forest}
+    if explain:  # building explainers takes about a minute, so it happens here, not when the gateway starts
+        models["explainers"] = ex = build_explainers(models)
+        rng = np.random.default_rng(SEED + 1)
+        info["importance"] = importance(ex["pattern"], np.vstack([normal_payments(300, rng), unusual_payments(90, rng)]), PATTERN_GROUPS)
+        t, amount, label = load_ulb(ulb_path)
+        normal = np.flatnonzero(label == 0)
+        idx = np.concatenate([np.flatnonzero(label == 1), rng.choice(normal, min(1000, len(normal)), replace=False)])
+        info["real_data"]["importance"] = importance(ex["amount_time"], real_features(amount[idx], (t[idx] / 3600) % 24), REAL_GROUPS)
+    info["explained"] = explain
     path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump({"pattern": forest, "amount_time": real_forest}, path, compress=3)
+    joblib.dump(models, path, compress=3)
     info["sha3_256"] = sha3_256_hex(path.read_bytes())
     path.with_suffix(".json").write_text(json.dumps(info, indent=2))
     manifest = {"model_file": path.name, "model_sha3_256": info["sha3_256"],

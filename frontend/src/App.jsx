@@ -344,6 +344,7 @@ function Overview({ info, bench, model, activity, latest, onOpen }) {
                 <td><Status s={d.label === 'normal' ? { ...OK, label: 'Normal' } : { tone: 'warning', glyph: 'alert', label: 'Unusual' }} /></td></tr>
             ))}</tbody>
           </table></div>
+          <Importance imp={model.importance} title="What the repeat-payment model relies on most" />
           <p className="muted small">{model.split} Result on the test set: spotted <b>{Math.round(model.metrics.test.recall * 100)}%</b> of unusual payments, false alarm on <b>{Math.round(model.metrics.test.false_positive_rate * 1000) / 10}%</b> of normal ones.</p>
         </section>
       )}
@@ -492,6 +493,57 @@ function Primitives({ info, model, ops, chain }) {
   )
 }
 
+// SHAP: which inputs pushed this payment's AI score toward unusual (right) or normal (left).
+function ShapExplain({ explanation }) {
+  if (!explanation) return null
+  return (
+    <div className="shap">
+      <p className="pipe-text"><b>Why the AI gave this score</b> <span className="muted small">· SHAP values</span></p>
+      {explanation.models.map((m) => (
+        <div key={m.model} className="shap-model">
+          <p className="small shap-head"><b>{m.model[0].toUpperCase() + m.model.slice(1)}</b> <span className="muted">· {m.score} / 100</span></p>
+          <ul className="shap-list">
+            {m.factors.map((f) => {
+              const up = f.push > 0
+              const pct = Math.round(Math.abs(f.push) * 100)
+              return (
+                <li key={f.feature}>
+                  <span className="shap-label">{f.feature} <span className="muted">({f.value})</span></span>
+                  <span className="shap-bar" role="img" aria-label={`${f.feature}: ${pct}% of the push, toward ${up ? 'unusual' : 'normal'}`}>
+                    <span className="mid" />
+                    <span className={`fill ${up ? 'up' : 'down'}`} style={{ width: `${Math.abs(f.push) * 50}%`, [up ? 'left' : 'right']: '50%' }} />
+                  </span>
+                  <span className="shap-word">{up ? '↑ more unusual' : '↓ more normal'} · {pct}%</span>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ))}
+      <p className="muted small">Bars right of the line pushed toward “unusual”, bars left toward “normal”. Sizes are each input's share of the total push.</p>
+    </div>
+  )
+}
+
+function Importance({ imp, title }) {
+  if (!imp) return null
+  const rows = Object.entries(imp).sort((a, b) => b[1] - a[1])
+  return (
+    <div className="importance">
+      <p className="small"><b>{title}</b> <span className="muted">· average SHAP contribution</span></p>
+      <ul className="shap-list">
+        {rows.map(([k, v]) => (
+          <li key={k}>
+            <span className="shap-label">{k}</span>
+            <span className="imp-bar" role="img" aria-label={`${k}: ${Math.round(v * 100)}%`}><span style={{ width: `${v * 100}%` }} /></span>
+            <span className="shap-word tnum">{Math.round(v * 100)}%</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function RealData({ real }) {
   const t = real.metrics.test
   return (
@@ -507,6 +559,7 @@ function RealData({ real }) {
           <div className="kpi note"><span className="kpi-value tnum">{t.lift}×</span><span className="kpi-label">better than guessing</span></div>
         </div>
       </section>
+      <Importance imp={real.importance} title="What it relies on most" />
       <p className="muted small">Amount and time of day alone can't spot most fraud, so the AI only <b>holds</b> a payment for the owner; signatures and rules decide. {real.split} Rupees are converted at ₹{real.inr_per_eur} per euro. Data: {real.dataset.credit}.</p>
     </section>
   )
@@ -571,6 +624,7 @@ function Pipeline({ result }) {
                   <li>Repeat-payment model's score: <b>{sig.model_anomaly}</b> / 100</li>
                   {sig.amount_time_anomaly != null && <li>Real-data model's score (€{Math.round(sig.amount_eur).toLocaleString('en-IN')} at {String(sig.hour).padStart(2, '0')}:00, compared with real card payments): <b>{sig.amount_time_anomaly}</b> / 100</li>}
                 </ul>
+                <ShapExplain explanation={risk.explanation} />
               </div>
             )}
           </div>

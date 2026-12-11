@@ -19,7 +19,7 @@ def ulb(tmp_path):
 def signed_model(tmp_path, ulb):
     """A model trained into tmp_path, signed by a fresh key whose public key is pinned in tmp_path."""
     paths = {"path": tmp_path / "risk_model.joblib", "key_path": tmp_path / "signing.json", "pub_path": tmp_path / "pinned.pub"}
-    info = train.train(**paths, ulb_path=ulb)
+    info = train.train(**paths, ulb_path=ulb, explain=False)
     return paths, info
 
 
@@ -66,7 +66,7 @@ def test_edited_manifest_is_not_loaded(signed_model):
 def test_manifest_signed_by_another_key_is_not_loaded(signed_model, tmp_path):
     paths, _ = signed_model
     other = {"path": tmp_path / "other" / "risk_model.joblib", "key_path": tmp_path / "other.json", "pub_path": tmp_path / "other.pub"}
-    train.train(**other, ulb_path=write_fake_ulb(tmp_path / "other.csv"))
+    train.train(**other, ulb_path=write_fake_ulb(tmp_path / "other.csv"), explain=False)
     engine = RiskEngine(model_path=other["path"], pubkey_path=paths["pub_path"])  # pinned key is the first one
     assert engine.model_info["source"] == "built-in" and engine.model_info["signature_verified"] is False
 
@@ -112,3 +112,60 @@ def test_api_reports_the_model_in_use(client):
     m = client.get("/risk/model").json()
     assert m["algorithm"] == "Isolation Forest" and m["metrics"]["test"]["recall"] >= 0.9
     assert isinstance(m["signature_verified"], bool)
+
+
+# ---------- SHAP explanations (built at training time, stored in the signed model file) ----------
+@pytest.fixture(scope="module")
+def explained(tmp_path_factory):
+    d = tmp_path_factory.mktemp("shap")
+    paths = {"path": d / "risk_model.joblib", "key_path": d / "signing.json", "pub_path": d / "pinned.pub"}
+    info = train.train(**paths, ulb_path=write_fake_ulb(d / "creditcard.csv"), explain=True)
+    return RiskEngine(model_path=paths["path"], pubkey_path=paths["pub_path"]), info
+
+
+def _factors(result, model):
+    m = next(x for x in result["explanation"]["models"] if x["model"] == model)
+    return {f["feature"]: f for f in m["factors"]}
+
+
+def test_shap_explains_the_repeat_payment_score(explained):
+    engine, _ = explained
+    burst = engine.assess(amount=1_000_000, budget=5_000_000, authorized_purpose="office equipment", purpose="office equipment",
+                          recent_count=6, minutes_since_last=0.5, hour=14)
+    assert burst["explanation"]["method"].startswith("SHAP")
+    f = _factors(burst, "repeat-payment model")
+    assert set(f) == {"Share of the budget", "Other payments in the last 10 minutes", "Time since the last payment"}
+    assert f["Other payments in the last 10 minutes"]["push"] > 0  # pushed toward unusual
+    assert abs(sum(abs(x["push"]) for x in f.values()) - 1) < 1e-6
+
+
+def test_shap_explains_the_real_data_score(explained):
+    engine, _ = explained
+    base = dict(budget=5_000_000, authorized_purpose="office equipment", purpose="office equipment", recent_count=0,
+                minutes_since_last=None)
+    night = _factors(engine.assess(amount=2_000_000, hour=3, **base), "real-data model")
+    assert set(night) == {"Amount", "Time of day"} and night["Time of day"]["value"] == "03:00"
+    assert night["Amount"]["push"] + night["Time of day"]["push"] > 0
+    day = _factors(engine.assess(amount=200_000, hour=14, **base), "real-data model")
+    assert day["Amount"]["push"] + day["Time of day"]["push"] < 0  # an ordinary daytime payment looks normal
+
+
+def test_shap_values_add_up_to_the_forests_path_length(explained):
+    engine, _ = explained
+    x = np.array([[0.9, 5, 0.5]])
+    sv = engine.explainers["pattern"](x)
+    path_length = sv.base_values[0] + sv.values[0].sum()
+    assert abs(path_length - train.expected_path_length(engine.forest, x)[0]) < 1e-3
+
+
+def test_training_records_what_each_model_relies_on(explained):
+    _, info = explained
+    for imp in (info["importance"], info["real_data"]["importance"]):
+        assert abs(sum(imp.values()) - 1) < 1e-6 and all(v >= 0 for v in imp.values())
+    assert set(info["real_data"]["importance"]) == {"Amount", "Time of day"}
+
+
+def test_a_model_file_without_explainers_still_scores(signed_model):
+    result = _engine(signed_model[0]).assess(amount=200_000, budget=5_000_000, authorized_purpose="a", purpose="a",
+                                             recent_count=0, minutes_since_last=None, hour=14)
+    assert result["explanation"] is None and result["score"] is not None

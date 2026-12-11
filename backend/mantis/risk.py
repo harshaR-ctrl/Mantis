@@ -4,6 +4,7 @@ import logging
 import os
 from datetime import datetime
 
+import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
@@ -29,12 +30,13 @@ class RiskEngine:
         try:
             models, info = train.load(model_path or train.MODEL_PATH, pubkey_path or train.PUB_PATH)
             self.forest, self.amount_forest = models["pattern"], models.get("amount_time")
+            self.explainers = models.get("explainers")  # SHAP TreeExplainers, built at training time
             self.model_info = {"source": "trained", "signature_verified": True, **info}
         except (ValueError, OSError) as e:
             # Advisory-only model: fall back to training in memory rather than refusing to start.
             logging.getLogger("mantis").warning("AI risk model not loaded (%s); training a fresh one in memory", e)
             self.forest, info = train.fit(threshold)
-            self.amount_forest = None  # the real-data model needs the trained file
+            self.amount_forest = self.explainers = None  # the real-data model and SHAP need the trained file
             self.model_info = {"source": "built-in", "signature_verified": False, "note": f"{e}; trained in memory", **info}
 
     @staticmethod
@@ -72,9 +74,32 @@ class RiskEngine:
         if parts["model_anomaly"] >= self.threshold:
             reasons.append("ANOMALOUS_PATTERN")
         score = min(100, max(parts.values()))
+        explanation = self._explain(share, recent_count, minutes_since_last, gap, amount, parts, extra) if self.explainers else None
         return {
             "score": score,
             "reasons": reasons,
             "signals": {"purpose_similarity_pct": int(similarity * 100), "budget_share_pct": int(share * 100),
                         "recent_transactions": recent_count, **extra, **parts},
+            "explanation": explanation,
         }
+
+    def _explain(self, share, recent_count, minutes_since_last, gap, amount, parts, extra):
+        """SHAP values for each model's score, in plain words. Display only: a failure here never changes a decision."""
+        from . import train
+        try:
+            out = []
+            push = train.grouped_push(self.explainers["pattern"](np.array([[share, recent_count, gap]], dtype=float)).values[0], train.PATTERN_GROUPS)
+            shown = {"Share of the budget": f"{share * 100:.0f}%", "Other payments in the last 10 minutes": str(recent_count),
+                     "Time since the last payment": "none in the last day" if minutes_since_last is None else f"{minutes_since_last:.0f} min"}
+            out.append({"model": "repeat-payment model", "score": parts["model_anomaly"],
+                        "factors": [{"feature": k, "value": shown[k], "push": push[k]} for k in train.PATTERN_GROUPS]})
+            if self.amount_forest is not None and "amount_eur" in extra:
+                x = train.real_features([extra["amount_eur"]], [extra["hour"]])
+                push = train.grouped_push(self.explainers["amount_time"](x).values[0], train.REAL_GROUPS)
+                shown = {"Amount": f"€{extra['amount_eur']:,.0f} (₹{amount / 100:,.0f})", "Time of day": f"{extra['hour']:02d}:00"}
+                out.append({"model": "real-data model", "score": parts["amount_time_anomaly"],
+                            "factors": [{"feature": k, "value": shown[k], "push": push[k]} for k in train.REAL_GROUPS]})
+            return {"method": "SHAP (TreeExplainer): each input's share of the push toward unusual (+) or normal (-)", "models": out}
+        except Exception as e:  # advisory display only
+            logging.getLogger("mantis").warning("SHAP explanation failed: %s", e)
+            return None

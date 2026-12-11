@@ -359,3 +359,20 @@ button.chip.on { border-color: var(--note); background: var(--paper-3); }
 .signals { margin: 0; padding-left: 18px; font-size: 14px; color: var(--ink-2); display: grid; gap: 2px; }
 @keyframes pipe-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .pipe { animation: none; } }
+
+/* SHAP: diverging push bars (right = toward unusual, left = toward normal) and importance bars */
+.shap { margin-top: 10px; display: grid; gap: 8px; max-width: 640px; }
+.shap-model, .importance { display: grid; gap: 4px; }
+.shap-head, .importance > p { margin: 0; }
+.shap-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.shap-list li { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(120px, 1fr) minmax(130px, auto); align-items: center; gap: 10px; font-size: 14px; }
+.shap-label { color: var(--ink); text-wrap: pretty; }
+.shap-word { color: var(--ink-2); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.shap-bar, .imp-bar { position: relative; height: 10px; background: var(--paper-3); border-radius: 999px; }
+.shap-bar .mid { position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; background: var(--ink-2); }
+.shap-bar .fill { position: absolute; top: 0; bottom: 0; }
+.shap-bar .fill.up { background: var(--bronze); border-radius: 0 999px 999px 0; }
+.shap-bar .fill.down { background: var(--note-2); border-radius: 999px 0 0 999px; }
+.imp-bar span { position: absolute; inset: 0 auto 0 0; background: var(--note-2); border-radius: 999px; }
+.importance { margin: 10px 0; max-width: 640px; }
+@media (max-width: 760px) { .shap-list li { grid-template-columns: 1fr; gap: 2px; } }

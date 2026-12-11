@@ -11,3 +11,4 @@ pytest==9.2.0
 httpx==0.29.0
 # Optional alternative PQC backend (needs native liboqs + a C toolchain):
 #   pip install liboqs-python   then set MANTIS_CRYPTO_BACKEND=liboqs
+shap==0.54.1
