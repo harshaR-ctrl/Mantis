@@ -1,0 +1,13 @@
+# Pinned versions tested on Windows 11 / Python 3.13 (code targets Python 3.11+).
+pqcrypto==1.0.0          # ML-DSA-65 (FIPS 204) + ML-KEM-768 (FIPS 203), prebuilt wheels
+cryptography==51.0.1     # AES-256-GCM, HKDF-SHA3-256
+fastapi==0.167.0
+uvicorn==0.56.0
+pydantic==2.14.4
+scikit-learn==1.10.0     # Isolation Forest + TF-IDF
+numpy==2.5.5
+# tests
+pytest==9.2.0
+httpx==0.29.0
+# Optional alternative PQC backend (needs native liboqs + a C toolchain):
+#   pip install liboqs-python   then set MANTIS_CRYPTO_BACKEND=liboqs

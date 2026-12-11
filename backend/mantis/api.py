@@ -1,0 +1,122 @@
+"""FastAPI gateway. Routes stay thin: every decision is made by gateway.Gateway."""
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, StrictBool
+
+from . import crypto, demo
+from .gateway import Gateway, GatewayError
+from .models import AgentRegistration, AuthorizationRequest, Delegation, Mandate, Review, SealedMessage, SessionOpen
+
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+class DemoReview(BaseModel):
+    approve: StrictBool
+
+
+def create_app(db_path=None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app):
+        gw = Gateway(db_path or os.environ.get("MANTIS_DB_PATH", "mantis.db"),
+                     risk_threshold=int(os.environ.get("MANTIS_RISK_THRESHOLD", "60")),
+                     ai_enabled=os.environ.get("MANTIS_AI_ENABLED", "1") == "1")
+        app.state.gw = gw
+        app.state.world = demo.reset_world(gw)
+        yield
+        gw.db.close()
+
+    app = FastAPI(title="MANTIS — Quantum-Resistant Delegated Financial Authority", lifespan=lifespan)
+
+    @app.exception_handler(GatewayError)
+    async def gateway_error(_: Request, e: GatewayError):
+        return JSONResponse(status_code=e.status, content={"error": e.code})
+
+    def gw(request: Request) -> Gateway:
+        return request.app.state.gw
+
+    @app.get("/health")
+    def health(request: Request):
+        return {"status": "ok", "crypto": gw(request).crypto_info()}
+
+    @app.post("/agents/register", status_code=201)
+    def register(body: AgentRegistration, request: Request):
+        return gw(request).register_principal(body)
+
+    @app.post("/mandates", status_code=201)
+    def mandates(body: Mandate, request: Request):
+        return gw(request).create_mandate(body)
+
+    @app.post("/delegations", status_code=201)
+    def delegations(body: Delegation, request: Request):
+        return gw(request).create_delegation(body)
+
+    @app.post("/verify")
+    def verify(body: AuthorizationRequest, request: Request):
+        return gw(request).authorize(body, "verify")
+
+    @app.post("/execute")
+    def execute(body: AuthorizationRequest, request: Request):
+        return gw(request).authorize(body, "execute")
+
+    @app.post("/agents/{agent_id}/revoke")
+    def revoke(agent_id: str, request: Request):
+        return gw(request).revoke_agent(agent_id)
+
+    @app.post("/transactions/{transaction_id}/review")
+    def review(transaction_id: str, body: Review, request: Request):
+        if body.transaction_id != transaction_id:
+            raise HTTPException(400, "transaction_id mismatch")
+        return gw(request).review(body)
+
+    @app.get("/audit")
+    def audit_log(request: Request, limit: int = 500):
+        return {"chain": gw(request).verify_audit(), "events": gw(request).audit_events(limit)}
+
+    @app.get("/transactions/{transaction_id}")
+    def transaction(transaction_id: str, request: Request):
+        attempts = gw(request).transactions(transaction_id)
+        if not attempts:
+            raise HTTPException(404, "transaction not found")
+        return {"transaction_id": transaction_id, "attempts": attempts}
+
+    @app.get("/sessions/kem-public-key")
+    def kem_key(request: Request):
+        g = gw(request)
+        return {"algorithm": g.crypto.kem_alg, "public_key": crypto.b64e(g.kem_public_key), "key_id": g.kem_key_id}
+
+    @app.post("/sessions", status_code=201)
+    def open_session(body: SessionOpen, request: Request):
+        return gw(request).open_session(body)
+
+    @app.post("/sessions/{session_id}/{mode}")
+    def sealed(session_id: str, mode: str, body: SealedMessage, request: Request):
+        return gw(request).sealed_call(session_id, mode, body)
+
+    # ---- demo controls (drive the simulated human/agents held server-side for the dashboard) ----
+    @app.get("/demo/scenarios")
+    def scenarios():
+        return [{"name": k, "title": v["title"], "expected": v["expected"]} for k, v in demo.SCENARIOS.items()]
+
+    @app.post("/demo/scenarios/{name}")
+    def run_scenario(name: str, request: Request):
+        if name not in demo.SCENARIOS:
+            raise HTTPException(404, "unknown scenario")
+        request.app.state.world, out = demo.run(gw(request), name)
+        return out
+
+    @app.post("/demo/review/{transaction_id}")
+    def demo_review(transaction_id: str, body: DemoReview, request: Request):
+        return gw(request).review(request.app.state.world.review(transaction_id, body.approve))
+
+    @app.get("/demo/state")
+    def state(request: Request):
+        return gw(request).state()
+
+    if FRONTEND_DIST.is_dir():
+        app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
+    return app
