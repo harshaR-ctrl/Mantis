@@ -5,7 +5,10 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+import threading
+import time
+
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from typing import Annotated, Literal
@@ -18,6 +21,29 @@ from .models import (AgentRegistration, AuthorizationRequest, Delegation, Id, Ma
                      SessionOpen, Text)
 
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+MAX_BODY_BYTES = 512 * 1024  # the largest legitimate body is a sealed request (~200 KB of base64)
+# "testclient" is the address the in-process test client reports; it can never arrive over a real socket.
+LOCAL_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+                               "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+}
+
+
+class RateLimiter:
+    """Token bucket per client address: `rate` requests per second, bursts up to the same number."""
+
+    def __init__(self, rate):
+        self.rate, self.buckets, self.lock = rate, {}, threading.Lock()
+
+    def allow(self, key):
+        now = time.monotonic()
+        with self.lock:
+            tokens, last = self.buckets.get(key, (self.rate, now))
+            tokens = min(self.rate, tokens + (now - last) * self.rate)
+            self.buckets[key] = (tokens - 1, now) if tokens >= 1 else (tokens, now)
+            return tokens >= 1
 
 
 class DemoReview(BaseModel):
@@ -64,6 +90,28 @@ def create_app(db_path=None) -> FastAPI:
         gw.db.close()
 
     app = FastAPI(title="MANTIS — Quantum-Resistant Delegated Financial Authority", lifespan=lifespan)
+
+    demo_enabled = os.environ.get("MANTIS_DEMO", "1") != "0"
+    limiter = RateLimiter(float(os.environ.get("MANTIS_RATE_LIMIT", "300")))
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        size = request.headers.get("content-length")
+        if size and size.isdigit() and int(size) > MAX_BODY_BYTES:
+            response = JSONResponse(status_code=413, content={"error": "REQUEST_TOO_LARGE"})
+        elif not limiter.allow(request.client.host if request.client else "?"):
+            response = JSONResponse(status_code=429, content={"error": "RATE_LIMITED"}, headers={"Retry-After": "1"})
+        else:
+            response = await call_next(request)
+        response.headers.update(SECURITY_HEADERS)
+        return response
+
+    def demo_only(request: Request):
+        """The demo endpoints sign with keys this server holds: never let anyone else drive them."""
+        if not demo_enabled:
+            raise GatewayError("DEMO_DISABLED", 403)
+        if not request.client or request.client.host not in LOCAL_CLIENTS:
+            raise GatewayError("DEMO_LOCAL_ONLY", 403)
 
     @app.exception_handler(GatewayError)
     async def gateway_error(_: Request, e: GatewayError):
@@ -184,11 +232,11 @@ def create_app(db_path=None) -> FastAPI:
         return gw(request).sealed_call(session_id, mode, body)
 
     # ---- demo controls (drive the simulated human/agents held server-side for the dashboard) ----
-    @app.get("/demo/scenarios")
+    @app.get("/demo/scenarios", dependencies=[Depends(demo_only)])
     def scenarios():
         return [{"name": k, "title": v["title"], "expected": v["expected"]} for k, v in demo.SCENARIOS.items()]
 
-    @app.post("/demo/scenarios/{name}")
+    @app.post("/demo/scenarios/{name}", dependencies=[Depends(demo_only)])
     def run_scenario(name: str, request: Request):
         if name not in demo.SCENARIOS:
             raise HTTPException(404, "unknown scenario")
@@ -202,15 +250,15 @@ def create_app(db_path=None) -> FastAPI:
                 "mandate_id": w.mandate.mandate_id, "mandate_budget": w.mandate.max_budget, "payments_budget": w.d_pay.max_budget,
                 "allowed_beneficiaries": w.mandate.allowed_beneficiaries}
 
-    @app.get("/demo/world")
+    @app.get("/demo/world", dependencies=[Depends(demo_only)])
     def get_world(request: Request):
         return world_summary(request.app.state.world)
 
-    @app.post("/demo/world")
+    @app.post("/demo/world", dependencies=[Depends(demo_only)])
     def reset_world(request: Request):
         return world_summary(new_playground_world(request.app))
 
-    @app.post("/demo/pay")
+    @app.post("/demo/pay", dependencies=[Depends(demo_only)])
     def demo_pay(body: DemoPay, request: Request):
         w = request.app.state.world
         agent = getattr(w, body.agent)
@@ -226,19 +274,19 @@ def create_app(db_path=None) -> FastAPI:
         except GatewayError:  # e.g. a revoked agent cannot open a session; still show the gateway's verdict
             return gw(request).authorize(req, body.mode)
 
-    @app.post("/demo/replay")
+    @app.post("/demo/replay", dependencies=[Depends(demo_only)])
     def demo_replay(request: Request):
         req = getattr(request.app.state, "last_request", None)
         if req is None:
             raise GatewayError("NOTHING_TO_REPLAY", 400)
         return gw(request).authorize(req, "execute")
 
-    @app.post("/demo/revoke")
+    @app.post("/demo/revoke", dependencies=[Depends(demo_only)])
     def demo_revoke(body: DemoRevoke, request: Request):
         w = request.app.state.world  # the dashboard holds this world's owner key, so it can sign the revocation
         return gw(request).revoke(w.revocation(target_agent=getattr(w, body.target)))
 
-    @app.post("/demo/review/{transaction_id}")
+    @app.post("/demo/review/{transaction_id}", dependencies=[Depends(demo_only)])
     def demo_review(transaction_id: str, body: DemoReview, request: Request):
         attempts = gw(request).transactions(transaction_id)
         if not attempts:

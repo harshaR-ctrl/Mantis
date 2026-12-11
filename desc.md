@@ -210,6 +210,10 @@ mantis> run all                            every demonstration scenario
 | Revoke an assistant without permission | Revocation must be ML-DSA-65 signed by the mandate owner (or the delegating agent, downstream only), once |
 | Swap or edit the AI model file | Signed manifest checked against a pinned model-signing key; refused model is retrained in memory |
 | Cite a different payee slot, scope or action | Signed authority citation must match the scope exactly |
+| Reuse an unregistered or re-signed hand-over to dodge a revocation | Every mandate and delegation in a request must match the registered copy exactly |
+| Pre-sign payments to use later | A signed intent may be valid for at most 1 hour |
+| Drive the dashboard's demo keys from another machine | `/demo/*` answers only local clients; `MANTIS_DEMO=0` turns it off |
+| Flood the gateway | Per-client rate limit (429) and 512 KB body limit (413) |
 | Pay for something the owner never approved (e.g. gift cards) | AI checker: reason does not match the signed purpose → on hold |
 | Several payments in quick succession | AI checker: repeat-payment signal and trained model → on hold |
 
@@ -218,7 +222,7 @@ mantis> run all                            every demonstration scenario
 - **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), SHAP, joblib
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
 - **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
-- **Tests:** 125 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
+- **Tests:** 134 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
   scenario, the dashboard's demo endpoints and the model training
 
 ## Running it (Windows)

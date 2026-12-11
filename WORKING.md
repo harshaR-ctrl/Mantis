@@ -108,6 +108,8 @@ If all of these hold, the result is **Accepted** and the payment is settled (sim
 | Anything has expired | the expired-mandate scenario |
 | An agent in the chain is revoked (an owner-signed block) | `revoke procurement`, then `pay 1000` |
 | The request cites the wrong part of the permission | an intent whose `authority` names another scope, payee slot or action |
+| The permission or a hand-over was never registered (or differs from the registered copy) | a re-signed hand-over reusing a revoked one's ID |
+| The signed request is valid for more than an hour | a request pre-signed to be used next week |
 | The agent isn't registered | an unknown agent |
 
 When rejected, no money moves. The dashboard shows the reason in plain English, for example "The payment was changed

@@ -55,7 +55,8 @@ VELOCITY_WINDOW = timedelta(minutes=10)
 SESSION_TTL = timedelta(minutes=30)
 TIMELINE_WINDOW = timedelta(minutes=15)  # dashboard's per-minute decision chart
 CLOCK_SKEW = timedelta(minutes=5)
-KEM_BUNDLE_TTL = timedelta(hours=24)  # the signed ML-KEM key is replaced before this runs out
+KEM_BUNDLE_TTL = timedelta(hours=24)
+MAX_INTENT_LIFETIME = timedelta(hours=1)  # a signed payment can't be stockpiled for later use  # the signed ML-KEM key is replaced before this runs out
 
 
 class GatewayError(Exception):
@@ -169,6 +170,11 @@ class Gateway:
         with self.lock:
             row = self.db.execute("SELECT * FROM principals WHERE id=?", (pid,)).fetchone()
         return dict(row) if row else None
+
+    def _registered(self, table, object_id, obj, model_cls):
+        """The exact object (same fields and signatures) the gateway registered under this id."""
+        row = self.db.execute(f"SELECT body FROM {table} WHERE id=?", (object_id,)).fetchone()
+        return row is not None and model_cls.model_validate_json(row[0]).model_dump() == obj.model_dump()
 
     def _revoked(self, principal, mandate_id):
         """Revoked for this mandate (an owner's revocation never reaches other owners' mandates)."""
@@ -345,6 +351,8 @@ class Gateway:
                 decision = fail("mandate_signature", ["MANDATE_OWNER_INVALID"])
             elif not self._verify_model(m, CTX_MANDATE, owner, trace, "mandate"):
                 decision = fail("mandate_signature", ["MANDATE_SIGNATURE_INVALID"])
+            elif not self._registered("mandates", m.mandate_id, m, Mandate):
+                decision = fail("mandate_signature", ["MANDATE_NOT_REGISTERED"])
             elif it.mandate_id != m.mandate_id:
                 decision = fail("mandate_signature", ["INTENT_MANDATE_MISMATCH"])
             else:
@@ -355,6 +363,8 @@ class Gateway:
             codes, revoke_targets, scope, holder = self._check_chain(m, dels, trace)
             if not codes and [d.delegation_id for d in dels] != it.delegation_chain:
                 codes = ["CHAIN_REFERENCE_MISMATCH"]
+            if not codes and any(not self._registered("delegations", d.delegation_id, d, Delegation) for d in dels):
+                codes = ["DELEGATION_NOT_REGISTERED"]  # revocation and budgets attach to registered objects only
             if not codes and holder != it.agent_id:
                 codes = ["CHAIN_DOES_NOT_REACH_AGENT"]
             if codes:
@@ -438,6 +448,7 @@ class Gateway:
         check("mandate_expiry", parse_ts(m.expires_at) > now, "MANDATE_EXPIRED")
         check("delegation_expiry", all(parse_ts(d.expires_at) > now for d in dels), "DELEGATION_EXPIRED")
         check("intent_expiry", parse_ts(it.expires_at) > now, "INTENT_EXPIRED")
+        check("intent_lifetime", parse_ts(it.expires_at) <= now + MAX_INTENT_LIFETIME, "INTENT_EXPIRY_TOO_FAR")
         used = self.db.execute("SELECT 1 FROM used_nonces WHERE nonce=?", (it.nonce,)).fetchone()
         check("nonce_unique", not used, "NONCE_REPLAYED")
         reused = self.db.execute(f"SELECT 1 FROM transactions WHERE transaction_id=? AND mode='execute' AND state IN {COMMITTED}",

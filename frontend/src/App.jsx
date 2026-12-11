@@ -44,6 +44,9 @@ const REASONS = {
   UNUSUAL_AMOUNT_FOR_TIME: 'This amount is unusual for this time of day, compared with 284,807 real card payments.',
   ANOMALOUS_PATTERN: 'Unusual compared with normal payments.',
   AUTHORITY_CITATION_MISMATCH: "The payment points at the wrong part of the owner's permission.",
+  INTENT_EXPIRY_TOO_FAR: 'The signed request stays valid for too long (at most 1 hour), so it could be saved and used later.',
+  MANDATE_NOT_REGISTERED: "The owner's permission was never registered with MANTIS.",
+  DELEGATION_NOT_REGISTERED: 'A hand-over was never registered with MANTIS, or differs from the registered one.',
   REVOCATION_SIGNATURE_INVALID: "The block request was not signed by who it claims.",
   REVOCATION_NOT_AUTHORIZED: 'Only the owner, or the assistant that handed on the power, can block this assistant.',
 }
