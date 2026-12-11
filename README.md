@@ -48,7 +48,7 @@ within about 0.15 s. Or drive it by hand:
 .\mantis sim pay 25000 --tamper-to Vendor-B     # or one-shot commands
 ```
 
-Other commands: `.\mantis demo` (text demo, no server), `.\mantis train` (retrain and sign the AI risk model),
+Other commands: `.\mantis bench` (measure what quantum safety costs here; shown on Home), `.\mantis demo` (text demo, no server), `.\mantis train` (retrain and sign the AI risk model),
 `.\mantis test`, `.\mantis reset` (wipe the local DB and wallet), and `.\mantis help`. Use `$env:MANTIS_PORT=8001`
 for another port.
 
@@ -64,7 +64,7 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 200 tests
+../.venv/Scripts/python -m pytest -q                                  # 203 tests
 ../.venv/Scripts/python -m mantis.train                               # train + sign the risk model (~/.mantis key)
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 

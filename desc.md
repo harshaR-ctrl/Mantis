@@ -193,6 +193,20 @@ mantis> mitm                               swap the gateway's ML-KEM key        
 mantis> run all                            every demonstration scenario
 ```
 
+## What quantum safety costs (measured)
+
+`.\mantis bench` on the development laptop, full pipeline per payment (every signature, the rules and the AI checker):
+
+| Hand-over steps | Post-quantum bytes (hybrid) | Classical-only bytes | Check time (median) | Payments/s |
+|---|---|---|---|---|
+| 1 | 17,159 | 320 | 66 ms | 15 |
+| 3 | 27,873 | 512 | 71 ms | 14 |
+| 5 | 38,587 | 704 | 76 ms | 13 |
+
+Keys and signatures are about 54× larger than classical ones, but each extra hand-over step adds only about 2.5 ms.
+Hybrid mode (adding Ed25519) costs almost nothing in time. Most of the check time is the AI checker, not the
+cryptography.
+
 ## Demonstrated protections
 
 | Attempt | What stops it |
@@ -223,7 +237,7 @@ mantis> run all                            every demonstration scenario
 - **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), SHAP, joblib
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
 - **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
-- **Tests:** 200 pytest tests (including Hypothesis property tests) that run against the real post-quantum backend, covering every acceptance criterion,
+- **Tests:** 203 pytest tests (including Hypothesis property tests) that run against the real post-quantum backend, covering every acceptance criterion,
   scenario, the dashboard's demo endpoints and the model training
 
 ## Running it (Windows)

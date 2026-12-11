@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StrictBool
 
-from . import agent, crypto, demo, sim
+from . import agent, bench, crypto, demo, sim
 from .gateway import Gateway, GatewayError
 from .models import (AgentRegistration, AuthorizationRequest, Delegation, Id, Mandate, Review, Revocation, SealedMessage,
                      SessionOpen, Text)
@@ -195,6 +195,13 @@ def create_app(db_path=None) -> FastAPI:
     def activity(request: Request, since: int = 0):
         """Polled by the dashboard (~1 s). Anything any client does appends an audit event, so it shows up here."""
         return gw(request).activity(since)
+
+    @app.get("/bench/results")
+    def bench_results():
+        """What quantum safety costs on this machine, from the last `mantis bench` run."""
+        if not bench.RESULTS_PATH.exists():
+            raise GatewayError("NO_BENCH_RESULTS", 404)
+        return json.loads(bench.RESULTS_PATH.read_text(encoding="utf-8"))
 
     @app.get("/log/tree-head")
     def log_tree_head(request: Request):

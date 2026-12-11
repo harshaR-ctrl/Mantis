@@ -326,6 +326,7 @@ function Overview({ info, bench, model, activity, latest, onOpen }) {
   return (
     <>
       <KeyNumbers stats={activity?.stats} chain={activity?.chain} />
+      <BenchCard />
       <div className="overview">
         <section className="note comparison" aria-labelledby="cmp">
           <GuillocheFrame />
@@ -363,6 +364,31 @@ function Overview({ info, bench, model, activity, latest, onOpen }) {
       )}
       {model?.real_data && <RealData real={model.real_data} />}
     </>
+  )
+}
+
+function BenchCard() {
+  const [b, setB] = useState(null)
+  const [missing, setMissing] = useState(false)
+  useEffect(() => { api('/bench/results').then(setB).catch(() => setMissing(true)) }, [])
+  if (missing) return <p className="muted small">Run <code>.\mantis bench</code> to measure what quantum safety costs on this computer.</p>
+  if (!b) return null
+  const h = b.headline
+  const rows = b.rows.filter((r) => r.mode === h.mode)
+  return (
+    <section className="note" aria-labelledby="bench">
+      <div className="note-head"><h2 id="bench">What quantum safety costs</h2><span className="muted small">Measured on this computer · {b.rounds} payments per row</span></div>
+      <p className="kpi-intro">A <b>{h.hops}-step hand-over chain</b> is checked in <b>{h.median_ms.toFixed(0)} ms</b>; its keys and signatures are
+        {' '}<b>{h.size_ratio}× larger</b> than old locks ({(h.bytes_pqc / 1000).toFixed(1)} KB instead of {(h.bytes_classical / 1000).toFixed(1)} KB).</p>
+      <div className="table-wrap flat"><table>
+        <thead><tr><th>Hand-over steps</th><th className="num">New-lock bytes</th><th className="num">Old-lock bytes</th><th className="num">Check time (median)</th><th className="num">Slowest 1%</th><th className="num">Payments per second</th></tr></thead>
+        <tbody>{rows.map((r) => (
+          <tr key={r.hops}><td>{r.hops}</td><td className="num">{r.bytes_pqc.toLocaleString('en-IN')}</td><td className="num">{r.bytes_classical.toLocaleString('en-IN')}</td>
+            <td className="num">{r.median_ms.toFixed(1)} ms</td><td className="num">{r.p99_ms.toFixed(1)} ms</td><td className="num">{r.per_second.toFixed(0)}</td></tr>
+        ))}</tbody>
+      </table></div>
+      <p className="muted small">Times include the full pipeline (every signature, the rules and the AI checker). Mode: {h.mode === 'hybrid' ? 'hybrid (ML-DSA-65 + Ed25519)' : 'post-quantum only'}.</p>
+    </section>
   )
 }
 
