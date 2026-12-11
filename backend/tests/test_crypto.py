@@ -34,7 +34,7 @@ def test_ml_kem_768_shared_secret_and_session_aead():
     pk, sk = b.kem_keygen()
     ct, ss = b.kem_encaps(pk)
     assert len(ct) == 1088 and b.kem_decaps(sk, ct) == ss
-    key = crypto.derive_session_key(ss, "S-1")
+    key = crypto.derive_session_key(ss, "S-1", "0" * 64)
     nonce, sealed = crypto.aead_encrypt(key, b"secret intent", b"S-1|execute")
     assert crypto.aead_decrypt(key, nonce, sealed, b"S-1|execute") == b"secret intent"
     with pytest.raises(crypto.CryptoError):
@@ -66,3 +66,14 @@ def test_mock_backend_is_labelled_and_refused_by_default(monkeypatch):
     monkeypatch.setenv("MANTIS_ALLOW_MOCK", "1")
     mock = crypto.load_backend()
     assert not mock.is_real and "MOCK" in mock.name
+
+
+def test_context_string_registry_is_unique_and_versioned():
+    from mantis import models
+    assert len(set(models.CONTEXTS)) == len(models.CONTEXTS)
+    assert all(c.startswith(b"MANTIS/v1/") for c in models.CONTEXTS)
+    assert {b"MANTIS/v1/gateway-kem", b"MANTIS/v1/revocation", b"MANTIS/v1/model"} <= set(models.CONTEXTS)
+    b = crypto.get_backend()
+    pk, sk = b.sig_keygen()
+    sig = b.sign(sk, b"same bytes", models.CTX_REVOCATION)
+    assert not any(b.verify(pk, b"same bytes", sig, c) for c in models.CONTEXTS if c != models.CTX_REVOCATION)

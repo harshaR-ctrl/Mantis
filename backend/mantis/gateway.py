@@ -11,12 +11,14 @@ import sqlite3
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import audit, crypto
-from .models import (CTX_DELEGATION, CTX_INTENT, CTX_MANDATE, CTX_REGISTER, CTX_REVIEW, CTX_SESSION,
-                     AgentRegistration, AuthorizationRequest, Delegation, Mandate, Review, SealedMessage, SessionOpen)
+from . import audit, crypto, keys
+from .models import (CTX_DELEGATION, CTX_GATEWAY_KEM, CTX_INTENT, CTX_MANDATE, CTX_REGISTER, CTX_REVIEW, CTX_REVOCATION,
+                     CTX_SESSION, AgentRegistration, AuthorizationRequest, Delegation, GatewayKemBundle, Mandate, Review,
+                     Revocation, SealedMessage, SessionOpen)
 from .risk import RiskEngine
 
 SCHEMA = """
@@ -36,7 +38,14 @@ CREATE TABLE IF NOT EXISTS settlements(settlement_id TEXT PRIMARY KEY, attempt_i
   transaction_id TEXT NOT NULL, amount INTEGER NOT NULL, beneficiary TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
   at TEXT NOT NULL, kind TEXT NOT NULL, transaction_id TEXT, body TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_revocations(agent_id TEXT NOT NULL, mandate_id TEXT NOT NULL, revocation_id TEXT NOT NULL,
+  at TEXT NOT NULL, PRIMARY KEY(agent_id, mandate_id));
+CREATE TABLE IF NOT EXISTS revocation_requests(revocation_id TEXT PRIMARY KEY, nonce TEXT NOT NULL UNIQUE, issuer_id TEXT NOT NULL,
+  at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+SCHEMA_VERSION = "2"
+OUTDATED_DB = "This database was made by an older MANTIS version. Run `.\\mantis reset` and start again."
 
 STAGES = ("identity", "mandate_signature", "delegation_chain", "intent_signature", "policy", "ai_risk")
 COMMITTED = ("SETTLED", "PENDING_REVIEW")  # amounts that count against budgets
@@ -44,6 +53,7 @@ VELOCITY_WINDOW = timedelta(minutes=10)
 SESSION_TTL = timedelta(minutes=30)
 TIMELINE_WINDOW = timedelta(minutes=15)  # dashboard's per-minute decision chart
 CLOCK_SKEW = timedelta(minutes=5)
+KEM_BUNDLE_TTL = timedelta(hours=24)  # the signed ML-KEM key is replaced before this runs out
 
 
 class GatewayError(Exception):
@@ -64,6 +74,11 @@ def parse_ts(s):
     return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def bundle_sha3(bundle: GatewayKemBundle) -> str:
+    """Fingerprint of a signed gateway key bundle; sessions name it and bind it into their key."""
+    return crypto.sha3_256_hex(crypto.canonical_bytes(bundle.model_dump(mode="json")))
+
+
 def scope_violations(parent, child):
     """Which dimensions of `child` exceed `parent` (a Mandate or Delegation). Scope only narrows."""
     out = []
@@ -79,19 +94,55 @@ def scope_violations(parent, child):
 
 
 class Gateway:
-    def __init__(self, db_path, risk_threshold=60, ai_enabled=True):
+    def __init__(self, db_path, risk_threshold=60, ai_enabled=True, key_dir=None):
         self.crypto = crypto.get_backend()
         self.db = sqlite3.connect(db_path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        self._check_schema()
         self.lock = threading.RLock()  # serializes check-then-write (nonces, budgets, audit tail)
         self.ai_enabled = ai_enabled
         self.risk = RiskEngine(risk_threshold)
-        # ML-KEM-768 keypair for agent-to-gateway sessions; ephemeral per process.
-        self.kem_public_key, self._kem_secret_key = self.crypto.kem_keygen()
-        self.kem_key_id = crypto.sha3_256_hex(self.kem_public_key)
+        # Long-lived ML-DSA-65 identity: signs the ML-KEM key bundle; clients pin its fingerprint.
+        key_dir = Path(key_dir) if key_dir else Path(db_path).resolve().parent / "keys"
+        self.identity_public_key, self._identity_secret_key = keys.load_or_create(key_dir / "gateway_identity.json")
+        self.identity_sha3 = crypto.sha3_256_hex(self.identity_public_key)
+        self._rotate_kem()  # ML-KEM-768 keypair for agent-to-gateway sessions; new each start, always signed
         self._sessions = {}
         self.ops = Counter()  # crypto operations performed by this gateway since start
+
+    def _check_schema(self):
+        had_tables = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='principals'").fetchone()
+        self.db.executescript(SCHEMA)
+        row = self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        if row is None and had_tables or row is not None and row[0] != SCHEMA_VERSION:
+            self.db.close()
+            raise RuntimeError(OUTDATED_DB)
+        if row is None:
+            with self.db:
+                self.db.execute("INSERT INTO meta VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
+
+    # ---------- the gateway's signed ML-KEM key ----------
+    def sign_kem_bundle(self, kem_public_key, created, expires) -> GatewayKemBundle:
+        fields = {"key_id": crypto.sha3_256_hex(kem_public_key), "kem_algorithm": self.crypto.kem_alg,
+                  "kem_public_key": crypto.b64e(kem_public_key), "identity_key_sha3": self.identity_sha3,
+                  "created_at": ts(created), "expires_at": ts(expires)}
+        sig = self.crypto.sign(self._identity_secret_key, crypto.canonical_bytes(fields), CTX_GATEWAY_KEM)
+        return GatewayKemBundle(**fields, signature=crypto.b64e(sig))
+
+    def _rotate_kem(self):
+        self.kem_public_key, self._kem_secret_key = self.crypto.kem_keygen()
+        self.kem_key_id = crypto.sha3_256_hex(self.kem_public_key)
+        now = now_utc()
+        self.kem_bundle_signed = self.sign_kem_bundle(self.kem_public_key, now, now + KEM_BUNDLE_TTL)
+        self.kem_bundle_sha3 = bundle_sha3(self.kem_bundle_signed)
+
+    def kem_bundle(self):
+        """What a client needs to open a session: the signed bundle and the identity key that signed it."""
+        with self.lock:
+            if parse_ts(self.kem_bundle_signed.expires_at) <= now_utc() + CLOCK_SKEW:
+                self._rotate_kem()
+            return {"bundle": self.kem_bundle_signed.model_dump(), "identity_public_key": crypto.b64e(self.identity_public_key),
+                    "identity_key_sha3": self.identity_sha3, "algorithm": self.crypto.kem_alg}
 
     # ---------- helpers ----------
     def crypto_info(self):
@@ -103,6 +154,11 @@ class Gateway:
         with self.lock:
             row = self.db.execute("SELECT * FROM principals WHERE id=?", (pid,)).fetchone()
         return dict(row) if row else None
+
+    def _revoked(self, principal, mandate_id):
+        """Revoked for this mandate (an owner's revocation never reaches other owners' mandates)."""
+        return principal["status"] != "active" or self.db.execute(
+            "SELECT 1 FROM agent_revocations WHERE agent_id=? AND mandate_id=?", (principal["id"], mandate_id)).fetchone() is not None
 
     def _verify(self, payload: dict, signature_b64, public_key_b64, ctx, trace=None, label=None, signer_id=None) -> bool:
         """ML-DSA-65 verification over canonical bytes. With `trace`, records what was proven, for the dashboard."""
@@ -208,7 +264,7 @@ class Gateway:
                 codes.append("DELEGATION_SIGNATURE_INVALID")
             else:
                 for p in (parent, child):
-                    if p["status"] != "active":
+                    if self._revoked(p, mandate.mandate_id):
                         revoked_agents.append(p["id"])
                 if d.delegation_id in revoked_ids or revoked_agents:
                     codes.append("DELEGATION_REVOKED")
@@ -242,7 +298,7 @@ class Gateway:
         agent = self._principal(it.agent_id)
         if not agent or agent["kind"] != "agent":
             decision = fail("identity", ["AGENT_UNKNOWN"])
-        elif agent["status"] != "active":
+        elif self._revoked(agent, it.mandate_id):
             decision, revoke_targets = fail("identity", ["AGENT_REVOKED"], "REVOKE"), [it.agent_id]
         else:
             checks["identity"] = "PASS"
@@ -312,7 +368,7 @@ class Gateway:
             if checks["intent_signature"] == "PASS":  # only an authentic intent can burn its nonce
                 self.db.execute("INSERT OR IGNORE INTO used_nonces VALUES (?,?,?,?)", (it.nonce, it.agent_id, it.transaction_id, ts(now)))
             for agent_id in revoke_targets:
-                self._contain(agent_id, now)
+                self._contain(agent_id, m.mandate_id, now)
         cur = self.db.execute(
             "INSERT INTO transactions(transaction_id, mode, mandate_id, owner_id, agent_id, amount, beneficiary,"
             " delegation_chain, decision, state, result, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -353,6 +409,10 @@ class Gateway:
         check("transaction_id_unique", not reused, "TRANSACTION_ID_REUSED")
         check("beneficiary", it.beneficiary in scope.allowed_beneficiaries, "BENEFICIARY_NOT_PERMITTED")
         check("action", it.action in scope.allowed_actions, "ACTION_NOT_PERMITTED")
+        a, cited = it.authority, dels[-1].delegation_id if dels else m.mandate_id
+        check("authority_citation", a.scope_id == cited and a.action == it.action and a.beneficiary_index is not None
+              and a.beneficiary_index < len(scope.allowed_beneficiaries)
+              and scope.allowed_beneficiaries[a.beneficiary_index] == it.beneficiary, "AUTHORITY_CITATION_MISMATCH")
         check("amount", it.amount <= scope.max_budget,
               "AMOUNT_EXCEEDS_DELEGATED_BUDGET" if dels else "AMOUNT_EXCEEDS_MANDATE_BUDGET")
         check("mandate_cumulative_budget", self._committed("mandate_id=?", (m.mandate_id,)) + it.amount <= m.max_budget,
@@ -395,7 +455,7 @@ class Gateway:
                 raise GatewayError("REVIEW_SIGNATURE_INVALID", 401)
             now = now_utc()
             agent = self._principal(row["agent_id"])
-            approve = r.approve and agent["status"] == "active"
+            approve = r.approve and not self._revoked(agent, row["mandate_id"])
             self.db.execute("UPDATE transactions SET review=?, state=? WHERE attempt_id=?",
                             ("APPROVED" if approve else "REJECTED", "PENDING_REVIEW" if approve else "REJECTED", row["attempt_id"]))
             settlement = self._settle(row["attempt_id"], now) if approve else {"status": "REJECTED", "settlement_id": None}
@@ -406,35 +466,76 @@ class Gateway:
             return {"transaction_id": r.transaction_id, "review": "APPROVED" if approve else "REJECTED",
                     "settlement": settlement, "audit_event_id": event}
 
-    # ---------- revocation and containment ----------
-    def revoke_agent(self, agent_id):
-        # shortcut: unauthenticated like the spec's API; revocation only removes authority. Require a signed
-        # owner/admin request before exposing beyond localhost.
+    # ---------- signed revocation and containment ----------
+    def revoke(self, rev: Revocation):
         with self.lock, self.db:
-            if not self._principal(agent_id):
-                raise GatewayError("AGENT_NOT_FOUND", 404)
-            now = now_utc()
-            self.db.execute("UPDATE principals SET status='revoked', revoked_at=? WHERE id=?", (ts(now), agent_id))
-            contained = self._contain(agent_id, now)
-            mandate_ids = sorted({r[0] for r in self.db.execute(
-                "SELECT mandate_id FROM delegations WHERE parent_agent_id=? OR child_agent_id=?", (agent_id, agent_id))} |
-                {r[0] for r in self.db.execute("SELECT id FROM mandates WHERE json_extract(body, '$.grantee_agent_id')=?", (agent_id,))})
-            event = audit.append(self.db, ts(now), "revoke", None, {"agent_id": agent_id, "contained_delegations": contained,
-                                                                   "mandate_ids": mandate_ids, "decision": "REVOKE"})
-            return {"revoked_agent": agent_id, "contained_delegations": contained, "audit_event_id": event}
+            return self._revoke(rev)
 
-    def _contain(self, agent_id, now):
-        """Revoke every stored delegation the agent issued, and everything downstream of those."""
-        frontier = [r[0] for r in self.db.execute("SELECT id FROM delegations WHERE parent_agent_id=?", (agent_id,))]
-        contained = []
+    def _revoke(self, rev):
+        now = now_utc()
+        if (rev.target_agent_id is None) == (rev.target_delegation_id is None):
+            raise GatewayError("REVOCATION_TARGET_INVALID")
+        row = self.db.execute("SELECT body FROM mandates WHERE id=?", (rev.mandate_id,)).fetchone()
+        if not row:
+            raise GatewayError("MANDATE_NOT_FOUND", 404)
+        m = Mandate.model_validate_json(row["body"])
+        if not self._verify_model(rev, CTX_REVOCATION, self._principal(rev.issuer_id)):
+            raise GatewayError("REVOCATION_SIGNATURE_INVALID", 401)
+        if parse_ts(rev.expires_at) <= now or parse_ts(rev.issued_at) > now + CLOCK_SKEW:
+            raise GatewayError("REVOCATION_EXPIRED", 401)
+        if self.db.execute("SELECT 1 FROM revocation_requests WHERE revocation_id=? OR nonce=?",
+                           (rev.revocation_id, rev.nonce)).fetchone():
+            raise GatewayError("REVOCATION_REPLAYED", 409)
+
+        dels = [Delegation.model_validate_json(b) for (b,) in self.db.execute("SELECT body FROM delegations WHERE mandate_id=?", (m.mandate_id,))]
+        agents = {m.grantee_agent_id} | {d.child_agent_id for d in dels} | {d.parent_agent_id for d in dels}
+        if rev.issuer_id == m.owner_id:  # the owner may revoke anything under its own mandate
+            allowed, allowed_agents = {d.delegation_id for d in dels}, agents
+        else:  # an agent: only delegations downstream of ones it issued, and the agents they were given to
+            allowed = self._downstream(dels, {d.delegation_id for d in dels if d.parent_agent_id == rev.issuer_id})
+            allowed_agents = {d.child_agent_id for d in dels if d.delegation_id in allowed}
+        if rev.target_agent_id:
+            if rev.target_agent_id not in agents:
+                raise GatewayError("REVOCATION_TARGET_NOT_FOUND", 404)
+            if rev.target_agent_id not in allowed_agents:
+                raise GatewayError("REVOCATION_NOT_AUTHORIZED", 403)
+            self.db.execute("INSERT OR IGNORE INTO agent_revocations VALUES (?,?,?,?)",
+                            (rev.target_agent_id, m.mandate_id, rev.revocation_id, ts(now)))
+            contained = self._contain(rev.target_agent_id, m.mandate_id, now)
+        else:
+            if rev.target_delegation_id not in {d.delegation_id for d in dels}:
+                raise GatewayError("REVOCATION_TARGET_NOT_FOUND", 404)
+            if rev.target_delegation_id not in allowed:
+                raise GatewayError("REVOCATION_NOT_AUTHORIZED", 403)
+            contained = sorted(self._downstream(dels, {rev.target_delegation_id}))
+            for did in contained:
+                self.db.execute("INSERT OR IGNORE INTO revocations VALUES (?,?,?)", (did, f"revocation {rev.revocation_id}", ts(now)))
+        self.db.execute("INSERT INTO revocation_requests VALUES (?,?,?,?)", (rev.revocation_id, rev.nonce, rev.issuer_id, ts(now)))
+        event = audit.append(self.db, ts(now), "revoke", None, {
+            "revocation_id": rev.revocation_id, "issuer_id": rev.issuer_id, "agent_id": rev.target_agent_id,
+            "delegation_id": rev.target_delegation_id, "reason": rev.reason, "contained_delegations": contained,
+            "mandate_ids": [m.mandate_id], "decision": "REVOKE"})
+        return {"revocation_id": rev.revocation_id, "revoked_agent": rev.target_agent_id, "revoked_delegation": rev.target_delegation_id,
+                "contained_delegations": contained, "audit_event_id": event}
+
+    @staticmethod
+    def _downstream(dels, roots):
+        """The given delegation ids and every delegation that hangs below them."""
+        found, frontier = set(), list(roots)
         while frontier:
             did = frontier.pop()
-            if did in contained:
-                continue
-            contained.append(did)
+            if did not in found:
+                found.add(did)
+                frontier += [d.delegation_id for d in dels if d.parent_delegation_id == did]
+        return found
+
+    def _contain(self, agent_id, mandate_id, now):
+        """Revoke every delegation the agent issued under this mandate, and everything downstream of those."""
+        dels = [Delegation.model_validate_json(b) for (b,) in self.db.execute("SELECT body FROM delegations WHERE mandate_id=?", (mandate_id,))]
+        contained = sorted(self._downstream(dels, {d.delegation_id for d in dels if d.parent_agent_id == agent_id}))
+        for did in contained:
             self.db.execute("INSERT OR IGNORE INTO revocations VALUES (?,?,?)", (did, f"agent {agent_id} revoked", ts(now)))
-            frontier += [r[0] for r in self.db.execute("SELECT id FROM delegations WHERE parent_delegation_id=?", (did,))]
-        return sorted(contained)
+        return contained
 
     # ---------- ML-KEM-768 agent-to-gateway sessions ----------
     def open_session(self, s: SessionOpen):
@@ -442,7 +543,7 @@ class Gateway:
             agent = self._principal(s.agent_id)
             if not agent or agent["kind"] != "agent" or agent["status"] != "active":
                 raise GatewayError("SESSION_AGENT_INVALID", 403)
-            if s.gateway_key_id != self.kem_key_id:
+            if s.gateway_key_id != self.kem_key_id or s.bundle_sha3 != self.kem_bundle_sha3:
                 raise GatewayError("SESSION_KEY_MISMATCH", 409)
             if abs(now_utc() - parse_ts(s.issued_at)) > CLOCK_SKEW:
                 raise GatewayError("SESSION_STALE", 401)
@@ -455,7 +556,7 @@ class Gateway:
             sid = "S-" + uuid.uuid4().hex
             expires = now_utc() + SESSION_TTL
             self._sessions = {k: v for k, v in self._sessions.items() if v["expires"] > now_utc()}  # prune expired
-            self._sessions[sid] = {"agent_id": s.agent_id, "key": crypto.derive_session_key(shared, sid), "expires": expires,
+            self._sessions[sid] = {"agent_id": s.agent_id, "key": crypto.derive_session_key(shared, sid, s.bundle_sha3), "expires": expires,
                                    "kem_ciphertext_bytes": len(crypto.b64d(s.kem_ciphertext))}
             self.ops["ml_kem_decaps"] += 1
             return {"session_id": sid, "expires_at": ts(expires), "kem": self.crypto.kem_alg, "aead": "AES-256-GCM"}
@@ -528,6 +629,7 @@ class Gateway:
                     for b, i in self.db.execute("SELECT body, id FROM delegations WHERE mandate_id=? ORDER BY created_at", (mandate_id,))]
             ids = {m["owner_id"], m["grantee_agent_id"], *extra_agents} | {d[k] for d in dels for k in ("parent_agent_id", "child_agent_id")}
             marks = ",".join("?" * len(ids))
-            principals = [{k: r[k] for k in ("id", "kind", "status", "registered_at", "revoked_at")}
+            principals = [{k: r[k] for k in ("id", "kind", "registered_at", "revoked_at")}
+                          | {"status": "revoked" if self._revoked(dict(r), mandate_id) else "active"}
                           for r in self.db.execute(f"SELECT * FROM principals WHERE id IN ({marks}) ORDER BY registered_at, id", tuple(ids))]
             return {"mandate": m, "delegations": dels, "principals": principals}

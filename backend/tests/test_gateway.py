@@ -102,12 +102,21 @@ def test_replayed_nonce_blocks(gw, world):
     assert res["settlement"]["status"] == "NOT_EXECUTED"
 
 
-def test_revoked_agent_revokes_and_contains_child_delegations(gw, world):
-    out = gw.revoke_agent(world.procurement.id)
-    assert set(out["contained_delegations"]) == {world.d_pay.delegation_id, world.d_research.delegation_id}
-    for req in (pay(world), pay(world, agent=world.procurement, chain=[])):
+def test_intent_cites_the_scope_payee_and_action_it_relies_on(gw, world):
+    a = pay(world).intent.authority
+    assert (a.scope_id, a.beneficiary_index, a.action) == (world.d_pay.delegation_id, 0, "purchase")
+    wrong = [{"scope_id": world.mandate.mandate_id}, {"beneficiary_index": 3}, {"action": "compare"}]
+    for change in wrong:
+        res = gw.authorize(pay(world, authority=a.model_copy(update=change)), mode="execute")
+        assert res["decision"] == "BLOCK" and "AUTHORITY_CITATION_MISMATCH" in res["reason_codes"]
+        assert res["checks"]["intent_signature"] == "PASS"  # signed honestly; the citation itself is wrong
+
+
+def test_payee_not_on_the_owners_signed_list_is_always_rejected(gw, world):
+    a = pay(world).intent.authority  # cites Vendor-A's slot...
+    for req in (pay(world, beneficiary="Vendor-B"), pay(world, beneficiary="Vendor-B", authority=a)):  # ...or none
         res = gw.authorize(req, mode="execute")
-        assert res["decision"] == "REVOKE" and res["settlement"]["status"] == "NOT_EXECUTED"
+        assert res["decision"] == "BLOCK" and res["reason_codes"][0] == "BENEFICIARY_NOT_PERMITTED"
 
 
 def test_budget_splitting_is_blocked_by_cumulative_budget(gw, world):

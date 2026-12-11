@@ -57,7 +57,7 @@ def replayed_nonce(w):
 
 
 def revoked_agent(w):
-    revoked = w.gw.revoke_agent(w.procurement.id)
+    revoked = w.gw.revoke(w.revocation(target_agent=w.procurement))
     req = _pay(w, 10_000)
     return [{"label": "Procurement agent reported compromised and revoked", "attack": None, "intent": None,
              "result": {"decision": "REVOKE", "revocation": revoked, "settlement": {"status": "NOT_EXECUTED"}}},

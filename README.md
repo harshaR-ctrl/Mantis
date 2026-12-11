@@ -39,8 +39,12 @@ In a second terminal:
 .\mantis sim pay 25000 --tamper-to Vendor-B     # or one-shot commands
 ```
 
-Other commands: `.\mantis demo` (text demo, no server), `.\mantis test`, `.\mantis reset` (wipe the local DB
-and wallet), and `.\mantis help`. Use `$env:MANTIS_PORT=8001` for another port.
+Other commands: `.\mantis demo` (text demo, no server), `.\mantis train` (retrain and sign the AI risk model),
+`.\mantis test`, `.\mantis reset` (wipe the local DB and wallet), and `.\mantis help`. Use `$env:MANTIS_PORT=8001`
+for another port.
+
+`.\mantis start` prints the gateway's identity fingerprint. If it says the database is from an older MANTIS version,
+run `.\mantis reset` (the signed formats changed; old databases and wallets are not migrated).
 
 ## Run it manually
 
@@ -51,7 +55,8 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 62 tests
+../.venv/Scripts/python -m pytest -q                                  # 92 tests
+../.venv/Scripts/python -m mantis.train                               # train + sign the risk model (~/.mantis key)
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 
 # dashboard (build once; FastAPI serves it)
@@ -76,7 +81,8 @@ mantis> pay 5000 --tamper-to Vendor-B           # BLOCK: field changed after sig
 mantis> replay                                  # BLOCK: NONCE_REPLAYED
 mantis> pay 9000 --purpose "gift cards for a crypto wallet"   # CHALLENGE
 mantis> review T-xxxxxxxx --approve             # the human's ML-DSA-signed approval -> SETTLED
-mantis> revoke procurement                      # REVOKE + containment of its delegations
+mantis> revoke procurement                      # owner-signed revocation + containment of its delegations
+mantis> mitm                                    # attack: swapped gateway key is refused (pinned identity)
 mantis> run all --delay 2                       # every attack scenario, fresh agents each
 ```
 
@@ -86,7 +92,9 @@ every second and shows every request, whichever client sent it. Requests from th
 `terminal`. The dashboard's Approve button works only for worlds the dashboard created; a terminal world's
 human key lives in that terminal's wallet, so approve it from the terminal.
 
-The wallet file holds **demo secret keys** in plain JSON and is git-ignored.
+The wallet file holds **demo secret keys** in plain JSON and is git-ignored. `setup` also pins the gateway's
+identity fingerprint in it; every later session checks the gateway's signed ML-KEM key against that pin and refuses
+to connect on any mismatch.
 
 For frontend development, run `npm run dev` in `frontend/` while uvicorn is running. Vite proxies `/api` to port 8000.
 
@@ -95,10 +103,12 @@ For frontend development, run `npm run dev` in `frontend/` while uvicorn is runn
 ```
 backend/mantis/
   crypto.py    PQC adapter (pqcrypto | liboqs | labelled mock), canonical JSON, SHA3, AES-GCM
+  keys.py      long-lived ML-DSA keys on disk (gateway identity, model signing)
   models.py    Pydantic schemas; integer paise, one UTC timestamp format, ML-DSA context strings
   gateway.py   registry, delegations, ONE pipeline for /verify and /execute, policy, settlement,
-               revocation + containment, signed human review, ML-KEM sessions
+               signed revocation + containment, signed human review, signed ML-KEM key + sessions
   risk.py      Isolation Forest + TF-IDF purpose drift -> score 0-100 + reason codes (advisory)
+  train.py     trains the Isolation Forest and signs its manifest (context MANTIS/v1/model)
   audit.py     SHA3-256 hash-linked audit trail + verifier
   sim.py       simulated human/agents; each holds its own secret key (never sent to the gateway)
   demo.py      the attack scenarios (also `python -m mantis.demo`)
@@ -117,24 +127,28 @@ frontend/      React + React Flow security console
 | POST | `/delegations` | Signed by the parent agent. Rejected (422) if it widens the parent's scope. |
 | POST | `/verify` | Full pipeline. No settlement and no nonce burn. |
 | POST | `/execute` | Same pipeline. Settles only on ALLOW. |
-| POST | `/agents/{id}/revoke` | Revokes the agent and every delegation downstream of it |
+| POST | `/revocations` | A signed `Revocation` (context `MANTIS/v1/revocation`): one target agent or delegation, reason, nonce, issued/expiry times. Signed by the mandate owner, or by an agent for delegations downstream of its own. Applies only inside that mandate; contains everything downstream. |
 | POST | `/transactions/{id}/review` | Settles or rejects a CHALLENGE. Must be ML-DSA-signed by the mandate owner. |
 | GET | `/audit` | Events plus a chain verification result |
 | GET | `/transactions/{id}` | All verify and execute attempts |
-| GET | `/sessions/kem-public-key` | The gateway's ML-KEM-768 public key |
-| POST | `/sessions` | Opens a session from an ML-KEM ciphertext signed by the agent |
+| GET | `/sessions/kem-public-key` | `{bundle, identity_public_key, identity_key_sha3}`: the ML-KEM-768 key, its key ID, creation and expiry, signed by the gateway's ML-DSA-65 identity key (context `MANTIS/v1/gateway-kem`) |
+| POST | `/sessions` | Opens a session from an ML-KEM ciphertext signed by the agent. It must name the current bundle's SHA3-256 (`bundle_sha3`), which is also bound into the HKDF session key. |
+| GET | `/risk/model` | The AI model in use, its test results, and whether its signed manifest verified |
 | POST | `/sessions/{sid}/{verify\|execute}` | Request and response sealed with AES-256-GCM |
 | GET | `/activity?since=<seq>` | Dashboard live poll. Returns `{changed:false}` until the audit trail grows. |
 | GET | `/mandates/{id}/view` | One mandate's authority graph |
 | GET/POST | `/demo/*` | Dashboard controls that drive the simulated agents |
 
 `/verify` and `/execute` take `{intent, mandate, delegations[]}`. Each is a signed object. The intent's
-`delegation_chain` must list the delegation IDs in order, from the mandate's grantee to the requesting agent.
+`delegation_chain` must list the delegation IDs in order, from the mandate's grantee to the requesting agent. Its
+signed `authority` cites the clause it relies on: `scope_id` (the last delegation, or the mandate when there is no
+chain), `beneficiary_index` (the payee's position in that scope's signed list) and `action`. Any mismatch is
+`AUTHORITY_CITATION_MISMATCH`; a payee missing from the owner's list is always `BENEFICIARY_NOT_PERMITTED`.
 
 ## Decision rules (docs/04 §Stage 9)
 
 1. **REVOKE**: the requesting agent, or any agent or delegation in the chain, is revoked. Containment is re-applied.
-2. **BLOCK**: any of these fails: identity, mandate or delegation signature, chain linkage, scope widening, intent signature, expiry, nonce replay, reused transaction ID, beneficiary, action, per-transaction budget, cumulative mandate or delegation budget.
+2. **BLOCK**: any of these fails: identity, mandate or delegation signature, chain linkage, scope widening, intent signature, expiry, nonce replay, reused transaction ID, beneficiary, action, authority citation, per-transaction budget, cumulative mandate or delegation budget.
 3. **CHALLENGE**: every hard check passes but the risk score is ≥ `MANTIS_RISK_THRESHOLD` (default 60). The amount is reserved and waits for a signed human review.
 4. **ALLOW**: otherwise. Only this path, or an approved review, reaches simulated settlement.
 
@@ -143,7 +157,8 @@ frontend/      React + React Flow security console
 - Amounts are integer paise. Signed timestamps use `YYYY-MM-DDTHH:MM:SSZ`.
 - The mandate carries a `grantee_agent_id` field, which the doc's example omits, so the authority chain has a defined root.
 - **Cumulative budgets** count settled and pending-review amounts per mandate and per delegation.
-- **Revocation endpoint** is unauthenticated, as in the spec. Revocation only removes authority, but require a signed admin or owner request before exposing it beyond localhost.
-- **Gateway KEM key** is per process, so sessions do not survive a restart. Agents fetch the key from `/sessions/kem-public-key` without it being signed. A real deployment would sign or pin it.
-- **Risk model** is trained on deterministic synthetic data by `mantis train` (also run by `mantis setup`), saved to `backend/models/`, and loaded by the gateway after a SHA3-256 fingerprint check. It is a demo signal, not a fraud model.
+- **Revocation** must be signed by the mandate owner (or by an agent, for delegations below its own). An owner's revocation never affects another owner's mandates.
+- **Gateway identity** is an ML-DSA-65 key created on first start in `backend/keys/` (next to the database; `MANTIS_KEY_DIR` overrides). It signs a new ML-KEM-768 key bundle on every start, valid 24 hours. Clients pin its fingerprint at `setup` (trust on first use): a man-in-the-middle present at that very first contact would be pinned instead, so compare the fingerprint `mantis start` prints with the one `setup` shows.
+- **Risk model** is trained on deterministic synthetic data by `mantis train` (also run by `mantis setup`). Its manifest is signed by a model-signing key kept outside the repository (`~/.mantis/model_signing.json`, `MANTIS_MODEL_KEY_PATH`); the first training run pins its public key in `backend/config/model_signing.pub` (`MANTIS_MODEL_PUBKEY_PATH`). The gateway refuses a model whose manifest doesn't verify under the pinned key, logs why, and trains a fresh model in memory instead. It is a demo signal, not a fraud model.
+- **Keys at rest**: the gateway identity and model-signing secret keys are unencrypted JSON files, like the demo wallet.
 - **Prototype scope**: no real banking rails and no real funds. Demo secret keys for the simulated agents live in server memory.

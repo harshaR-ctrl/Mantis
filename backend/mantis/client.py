@@ -5,7 +5,7 @@ sends them; the dashboard picks every result up from /activity within a second.
 
     python -m mantis.client                      interactive prompt
     python -m mantis.client run all --delay 2    every attack scenario, one after another
-    python -m mantis.client setup | pay 25000 | replay | revoke procurement | review T-... --approve
+    python -m mantis.client setup | pay 25000 | replay | revoke procurement | review T-... --approve | mitm
 """
 import argparse
 import json
@@ -20,7 +20,8 @@ import httpx
 from . import crypto, demo
 from .gateway import GatewayError
 from .models import AuthorizationRequest, Delegation, Mandate, SealedMessage
-from .sim import INR, PURPOSE, World, sign_review
+from .gateway import now_utc
+from .sim import INR, PURPOSE, GatewayIdentityError, World, sign_review, verify_gateway_bundle
 
 DEFAULT_URL = os.environ.get("MANTIS_URL", "http://127.0.0.1:8000")
 COLORS = {"ALLOW": "92", "BLOCK": "91", "CHALLENGE": "93", "REVOKE": "95"}
@@ -32,8 +33,10 @@ class HttpGateway:
     def __init__(self, url=DEFAULT_URL, http=None):
         self.http = http or httpx.Client(base_url=url, timeout=60)
         self.health = self._call("GET", "/health")
-        info = self._call("GET", "/sessions/kem-public-key")
-        self.kem_public_key, self.kem_key_id = crypto.b64d(info["public_key"]), info["key_id"]
+
+    def kem_bundle(self):
+        """The gateway's signed ML-KEM key bundle; the caller verifies it against its pinned fingerprint."""
+        return self._call("GET", "/sessions/kem-public-key")
 
     def _call(self, method, path, body=None):
         r = self.http.request(method, path, json=body)
@@ -54,8 +57,8 @@ class HttpGateway:
     def authorize(self, req: AuthorizationRequest, mode):
         return self._call("POST", f"/{mode}", req.model_dump())
 
-    def revoke_agent(self, agent_id):
-        return self._call("POST", f"/agents/{agent_id}/revoke")
+    def revoke(self, rev):
+        return self._call("POST", "/revocations", rev.model_dump())
 
     def review(self, r):
         return self._call("POST", f"/transactions/{r.transaction_id}/review", r.model_dump())
@@ -138,6 +141,7 @@ def cmd_setup(gw, args):
         print(f"  {role:<12} {getattr(w, role).id}")
     print(f"  mandate      {w.mandate.mandate_id}: Rs 50,000 for Vendor-A, '{PURPOSE}'")
     print(f"  delegations  {w.d_pay.delegation_id} (payments: purchase, Rs 30,000)  {w.d_research.delegation_id} (research: compare, Rs 0)")
+    print(f"  pinned gateway identity (SHA3-256): {w.pinned}\n  compare it with the fingerprint `mantis start` printed")
     print(f"wallet with DEMO secret keys saved to {args.wallet}")
 
 
@@ -182,12 +186,42 @@ def cmd_review(gw, args):
 
 def cmd_revoke(gw, args):
     w, _ = _load(gw, args.wallet)
-    out = gw.revoke_agent(getattr(w, args.role).id)
-    print(f"  {_paint('REVOKE', 'REVOKE')} {out['revoked_agent']}; contained delegations: {out['contained_delegations']}")
+    out = gw.revoke(w.revocation(target_agent=getattr(w, args.role), reason=args.reason))
+    print(f"  {_paint('REVOKE', 'REVOKE')} {out['revoked_agent']} (signed by {w.human.id} with ML-DSA-65); "
+          f"contained delegations: {out['contained_delegations']}")
+
+
+def cmd_mitm(gw, args):
+    """Attack: a man-in-the-middle swaps the gateway's ML-KEM key. The pinned identity makes the client refuse."""
+    w, _ = _load(gw, args.wallet)
+    b = crypto.get_backend()
+    genuine = gw.kem_bundle()
+    print(f"  pinned gateway identity: {w.pinned[:16]}...")
+
+    fake_kem, _ = b.kem_keygen()
+    swapped = {**genuine, "bundle": genuine["bundle"] | {"kem_public_key": crypto.b64e(fake_kem), "key_id": crypto.sha3_256_hex(fake_kem)}}
+    imp_pk, imp_sk = b.sig_keygen()
+    forged = dict(genuine["bundle"], kem_public_key=crypto.b64e(fake_kem), key_id=crypto.sha3_256_hex(fake_kem),
+                  identity_key_sha3=crypto.sha3_256_hex(imp_pk))
+    forged.pop("signature")
+    from .models import CTX_GATEWAY_KEM
+    forged["signature"] = crypto.b64e(b.sign(imp_sk, crypto.canonical_bytes(forged), CTX_GATEWAY_KEM))
+    impostor = {**genuine, "bundle": forged, "identity_public_key": crypto.b64e(imp_pk)}
+
+    for label, offer in (("attacker swaps in its own ML-KEM key", swapped),
+                         ("attacker signs a new bundle with its own identity key", impostor)):
+        print(f"  attack: {label}")
+        try:
+            verify_gateway_bundle(offer, w.pinned)
+            print("    !! accepted (this should never happen)")
+        except GatewayIdentityError as e:
+            print(f"    {_paint('REFUSED', 'BLOCK')} {e}")
+    verify_gateway_bundle(genuine, w.pinned)
+    print(f"  the genuine bundle is accepted: signed by the pinned key, valid until {genuine['bundle']['expires_at']}")
 
 
 COMMANDS = {"scenarios": cmd_scenarios, "run": cmd_run, "setup": cmd_setup, "pay": cmd_pay, "replay": cmd_replay,
-            "review": cmd_review, "revoke": cmd_revoke}
+            "review": cmd_review, "revoke": cmd_revoke, "mitm": cmd_mitm}
 
 
 def build_parser():
@@ -216,15 +250,17 @@ def build_parser():
     g = rv.add_mutually_exclusive_group(required=True)
     g.add_argument("--approve", dest="approve", action="store_true")
     g.add_argument("--reject", dest="approve", action="store_false")
-    rk = sub.add_parser("revoke", help="revoke one of the wallet's agents")
+    rk = sub.add_parser("revoke", help="the owner signs a revocation of one of the wallet's agents")
     rk.add_argument("role", choices=["procurement", "payments", "research"])
+    rk.add_argument("--reason", default="Reported compromised")
+    sub.add_parser("mitm", help="attack: swap the gateway's ML-KEM key and watch the pinned client refuse")
     return p
 
 
 def repl(args, http):
     print(f"MANTIS simulator -> {args.url}   (dashboard: {args.url}/)\n"
           "commands: setup | pay 25000 [--to Vendor-B] [--tamper-amount 70000] | replay | revoke procurement |\n"
-          "          review <tx> --approve | run [all|name...] | scenarios | help | exit")
+          "          review <tx> --approve | mitm | run [all|name...] | scenarios | help | exit")
     while True:
         try:
             line = input("mantis> ").strip()
@@ -263,6 +299,8 @@ def main(argv=None, http=None):
         print(f"no wallet at {args.wallet}: run `setup` first", file=sys.stderr)
     except GatewayError as e:
         print(f"gateway refused: {e.code} (HTTP {e.status})", file=sys.stderr)
+    except GatewayIdentityError as e:
+        print(str(e), file=sys.stderr)
     return 1
 
 

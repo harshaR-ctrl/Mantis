@@ -19,6 +19,13 @@ CTX_INTENT = b"MANTIS/v1/intent"
 CTX_REVIEW = b"MANTIS/v1/review"
 CTX_REGISTER = b"MANTIS/v1/register"
 CTX_SESSION = b"MANTIS/v1/session"
+CTX_GATEWAY_KEM = b"MANTIS/v1/gateway-kem"
+CTX_REVOCATION = b"MANTIS/v1/revocation"
+CTX_MODEL = b"MANTIS/v1/model"
+CONTEXTS = (CTX_MANDATE, CTX_DELEGATION, CTX_INTENT, CTX_REVIEW, CTX_REGISTER, CTX_SESSION, CTX_GATEWAY_KEM,
+            CTX_REVOCATION, CTX_MODEL)
+Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+Nonce = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")]
 
 
 class Strict(BaseModel):
@@ -50,6 +57,14 @@ class Delegation(Strict):
     signature: Sig
 
 
+class Authority(Strict):
+    """The clause an intent relies on: the scope it draws budget from (the mandate, or the last delegation in its
+    chain), the payee's position in that scope's signed list, and the action. Signed as part of the intent."""
+    scope_id: Id
+    beneficiary_index: Annotated[StrictInt, Field(ge=0, le=49)] | None
+    action: Action
+
+
 class TransactionIntent(Strict):
     transaction_id: Id
     mandate_id: Id
@@ -58,9 +73,10 @@ class TransactionIntent(Strict):
     amount: Annotated[StrictInt, Field(gt=0, le=10**13)]
     beneficiary: Id
     purpose: Text
-    nonce: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")]
+    nonce: Nonce
     expires_at: Timestamp
     delegation_chain: Annotated[list[Id], Field(max_length=8)]
+    authority: Authority
     signature: Sig
 
 
@@ -85,10 +101,36 @@ class Review(Strict):
     signature: Sig
 
 
+class GatewayKemBundle(Strict):
+    """The gateway's current ML-KEM-768 public key, signed by its long-lived ML-DSA-65 identity key."""
+    key_id: Hex64  # SHA3-256 of kem_public_key
+    kem_algorithm: Annotated[str, Field(max_length=32)]
+    kem_public_key: Sig
+    identity_key_sha3: Hex64  # fingerprint of the signing identity key, which clients pin
+    created_at: Timestamp
+    expires_at: Timestamp
+    signature: Sig
+
+
+class Revocation(Strict):
+    """Signed by the mandate's owner, or by an agent over delegations downstream of its own. Exactly one target."""
+    revocation_id: Id
+    mandate_id: Id
+    issuer_id: Id
+    target_agent_id: Id | None
+    target_delegation_id: Id | None
+    reason: Text
+    nonce: Nonce
+    issued_at: Timestamp
+    expires_at: Timestamp
+    signature: Sig
+
+
 class SessionOpen(Strict):
     agent_id: Id
     kem_ciphertext: Sig  # ML-KEM-768 encapsulation to the gateway's public key
-    gateway_key_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    gateway_key_id: Hex64
+    bundle_sha3: Hex64  # the signed key bundle the agent verified; also bound into the session key
     issued_at: Timestamp
     signature: Sig  # agent's ML-DSA-65 signature: authenticates the key exchange
 

@@ -31,9 +31,15 @@ signatures leads from the human all the way to the exact request.
 
 ## 3. The request travels over a quantum-safe channel
 
+0. **Is it the real gateway?** The gateway has a long-lived **ML-DSA-65 identity key**. On every start it signs its
+   new ML-KEM-768 public key, with a key ID and an expiry (context `MANTIS/v1/gateway-kem`). The simulator pinned the
+   identity key's SHA3-256 fingerprint at `setup`; before every session it checks the signature, the expiry and the
+   fingerprint, and refuses to connect on any mismatch ("The gateway's identity didn't match. Refusing to connect.").
+   `mitm` in the simulator shows both refusals.
 1. **Key exchange:** the agent encapsulates a fresh secret to the gateway's **ML-KEM-768** public key (FIPS 203),
    producing a 1,088-byte ciphertext.
-2. **Shared key:** both sides turn that secret into an encryption key using **HKDF-SHA3-256**.
+2. **Shared key:** both sides turn that secret into an encryption key using **HKDF-SHA3-256**. The fingerprint of
+   the signed key bundle goes into the derivation, so a session can never be mixed with another gateway key.
 3. **Encryption:** the request goes over encrypted with **AES-256-GCM**, and so does the reply. Tampering with the
    ciphertext makes decryption fail.
 
@@ -46,7 +52,10 @@ identity → mandate signature → every delegation signature → intent signatu
 - **Signatures:** each one is verified with ML-DSA-65 against the registered public key. If any byte changed after
   signing, verification fails and the gateway stops there. It **fails closed**: later checks are marked "not reached".
 - **Rules:** deterministic checks for expiry, the one-time nonce, revocation, the allowed payee, the allowed action,
-  and per-payment and cumulative budgets.
+  the cited authority, and per-payment and cumulative budgets. The **cited authority** is part of the signed request:
+  the scope it draws budget from (the last hand-over, or the owner's permission), the payee's position in that scope's
+  signed list, and the action. If the citation doesn't match exactly, the payment is rejected. A payee that isn't on
+  the owner's signed list is always rejected.
 - **AI risk:** an advisory score. It can put a payment **on hold** for human review; it can never approve one.
 - **Verdict:** one of **Accepted**, **Rejected** or **On hold** (see below).
 
@@ -97,7 +106,8 @@ If all of these hold, the result is **Accepted** and the payment is settled (sim
 | Payee not on the mandate | paying someone other than Vendor-A |
 | The agent isn't allowed to purchase | the research agent trying to pay |
 | Anything has expired | the expired-mandate scenario |
-| An agent in the chain is revoked | `revoke procurement`, then `pay 1000` |
+| An agent in the chain is revoked (an owner-signed block) | `revoke procurement`, then `pay 1000` |
+| The request cites the wrong part of the permission | an intent whose `authority` names another scope, payee slot or action |
 | The agent isn't registered | an unknown agent |
 
 When rejected, no money moves. The dashboard shows the reason in plain English, for example "The payment was changed
@@ -140,8 +150,9 @@ Browser: dashboard  ◀──(polls /activity every second)───────
 | Piece | Code | Job |
 |---|---|---|
 | Crypto adapter | `backend/mantis/crypto.py` | ML-DSA-65, ML-KEM-768, AES-256-GCM, SHA3-256, canonical bytes |
-| Gateway | `backend/mantis/gateway.py` | Registry, delegations, the verification pipeline, policy, settlement, revocation, sessions |
-| AI risk | `backend/mantis/risk.py`, `backend/mantis/train.py` | Trained Isolation Forest (loaded from `backend/models/`) + TF-IDF purpose drift (advisory only) |
+| Gateway | `backend/mantis/gateway.py` | Registry, delegations, the verification pipeline, policy, settlement, signed revocation, the signed ML-KEM key and sessions |
+| Long-lived keys | `backend/mantis/keys.py` | The gateway's ML-DSA-65 identity key and the model-signing key |
+| AI risk | `backend/mantis/risk.py`, `backend/mantis/train.py` | Trained Isolation Forest, loaded from `backend/models/` only if its signed manifest verifies under the pinned key, + TF-IDF purpose drift (advisory only) |
 | Audit chain | `backend/mantis/audit.py` | SHA3-256 hash-linked events and verification |
 | Simulator | `backend/mantis/client.py`, `sim.py` | The human and agents, holding their own keys |
 | API | `backend/mantis/api.py` | FastAPI routes |

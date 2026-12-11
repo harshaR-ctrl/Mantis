@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field, StrictBool
 
 from . import crypto, demo, sim
 from .gateway import Gateway, GatewayError
-from .models import AgentRegistration, AuthorizationRequest, Delegation, Id, Mandate, Review, SealedMessage, SessionOpen, Text
+from .models import (AgentRegistration, AuthorizationRequest, Delegation, Id, Mandate, Review, Revocation, SealedMessage,
+                     SessionOpen, Text)
 
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
@@ -28,6 +29,10 @@ class DemoPay(BaseModel):
     purpose: Text
     tamper: Literal["none", "payee", "amount"] = "none"  # change a signed field after signing
     mode: Literal["execute", "verify"] = "execute"
+
+
+class DemoRevoke(BaseModel):
+    target: Literal["procurement", "payments", "research"]
 
 
 class Playground(BaseModel):
@@ -47,7 +52,9 @@ def create_app(db_path=None) -> FastAPI:
     async def lifespan(app):
         gw = Gateway(db_path or os.environ.get("MANTIS_DB_PATH", "mantis.db"),
                      risk_threshold=int(os.environ.get("MANTIS_RISK_THRESHOLD", "60")),
-                     ai_enabled=os.environ.get("MANTIS_AI_ENABLED", "1") == "1")
+                     ai_enabled=os.environ.get("MANTIS_AI_ENABLED", "1") == "1",
+                     key_dir=os.environ.get("MANTIS_KEY_DIR"))
+        print(f"MANTIS gateway identity (SHA3-256 of its ML-DSA-65 key): {gw.identity_sha3}", flush=True)
         app.state.gw = gw
         app.state.humans = {}  # human ids whose (simulated) secret keys this server holds: dashboard-run worlds only
         new_playground_world(app)
@@ -87,9 +94,9 @@ def create_app(db_path=None) -> FastAPI:
     def execute(body: AuthorizationRequest, request: Request):
         return gw(request).authorize(body, "execute")
 
-    @app.post("/agents/{agent_id}/revoke")
-    def revoke(agent_id: str, request: Request):
-        return gw(request).revoke_agent(agent_id)
+    @app.post("/revocations")
+    def revoke(body: Revocation, request: Request):
+        return gw(request).revoke(body)
 
     @app.post("/transactions/{transaction_id}/review")
     def review(transaction_id: str, body: Review, request: Request):
@@ -121,7 +128,9 @@ def create_app(db_path=None) -> FastAPI:
     @app.get("/risk/model")
     def risk_model(request: Request):
         info = gw(request).risk.model_info
-        return {k: info[k] for k in ("source", "algorithm", "features", "examples", "metrics", "threshold", "sha3_256", "note", "data", "split", "generated") if k in info}
+        keep = ("source", "signature_verified", "algorithm", "features", "examples", "metrics", "threshold", "sha3_256", "note",
+                "data", "split", "generated")
+        return {k: info[k] for k in keep if k in info}
 
     @app.post("/crypto/playground")
     def crypto_playground(body: Playground):
@@ -138,8 +147,8 @@ def create_app(db_path=None) -> FastAPI:
 
     @app.get("/sessions/kem-public-key")
     def kem_key(request: Request):
-        g = gw(request)
-        return {"algorithm": g.crypto.kem_alg, "public_key": crypto.b64e(g.kem_public_key), "key_id": g.kem_key_id}
+        """The ML-KEM-768 key, signed by the gateway's identity key. Clients verify it against their pinned fingerprint."""
+        return gw(request).kem_bundle()
 
     @app.post("/sessions", status_code=201)
     def open_session(body: SessionOpen, request: Request):
@@ -198,6 +207,11 @@ def create_app(db_path=None) -> FastAPI:
         if req is None:
             raise GatewayError("NOTHING_TO_REPLAY", 400)
         return gw(request).authorize(req, "execute")
+
+    @app.post("/demo/revoke")
+    def demo_revoke(body: DemoRevoke, request: Request):
+        w = request.app.state.world  # the dashboard holds this world's owner key, so it can sign the revocation
+        return gw(request).revoke(w.revocation(target_agent=getattr(w, body.target)))
 
     @app.post("/demo/review/{transaction_id}")
     def demo_review(transaction_id: str, body: DemoReview, request: Request):

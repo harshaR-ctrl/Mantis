@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from . import crypto
-from .gateway import Gateway, now_utc, ts
-from .models import (CTX_DELEGATION, CTX_INTENT, CTX_MANDATE, CTX_REGISTER, CTX_REVIEW, CTX_SESSION,
-                     AgentRegistration, AuthorizationRequest, Delegation, Mandate, Review, SealedMessage, SessionOpen,
-                     TransactionIntent)
+from .gateway import Gateway, bundle_sha3, now_utc, parse_ts, ts
+from .models import (CTX_DELEGATION, CTX_GATEWAY_KEM, CTX_INTENT, CTX_MANDATE, CTX_REGISTER, CTX_REVIEW, CTX_REVOCATION,
+                     CTX_SESSION, AgentRegistration, AuthorizationRequest, Authority, Delegation, GatewayKemBundle, Mandate,
+                     Review, Revocation, SealedMessage, SessionOpen, TransactionIntent)
 
 INR = 100
 PURPOSE = "Purchase approved office equipment"
@@ -49,17 +49,50 @@ def _id(prefix):
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-class ClientSession:
-    """Agent side of an ML-KEM-768 session: encapsulate to the gateway key, sign the ciphertext,
-    then send AES-256-GCM sealed requests."""
+REFUSE = "The gateway's identity didn't match. Refusing to connect."
 
-    def __init__(self, gw: Gateway, agent: Principal):
+
+class GatewayIdentityError(Exception):
+    """The gateway's signed ML-KEM key bundle failed a check: never open a session to it."""
+
+
+def verify_gateway_bundle(offer: dict, pinned_sha3: str) -> GatewayKemBundle:
+    """Check the bundle a gateway offers against the identity fingerprint this client pinned. Raises on any doubt."""
+    def refuse(why):
+        raise GatewayIdentityError(f"{REFUSE} ({why})")
+    try:
+        bundle = GatewayKemBundle(**offer["bundle"])
+        identity_pk = crypto.b64d(offer["identity_public_key"])
+        kem_pk = crypto.b64d(bundle.kem_public_key)
+    except Exception:
+        refuse("malformed key bundle")
+    if not pinned_sha3:
+        refuse("no pinned gateway fingerprint; run setup again")
+    if crypto.sha3_256_hex(identity_pk) != pinned_sha3 or bundle.identity_key_sha3 != pinned_sha3:
+        refuse("identity key is not the one this client pinned")
+    sig = crypto.b64d(bundle.signature)
+    if not crypto.get_backend().verify(identity_pk, crypto.canonical_bytes(bundle.model_dump(mode="json")), sig, CTX_GATEWAY_KEM):
+        refuse("key bundle signature does not match")
+    if crypto.sha3_256_hex(kem_pk) != bundle.key_id:
+        refuse("key id does not match the ML-KEM key")
+    if parse_ts(bundle.expires_at) <= now_utc():
+        refuse("key bundle expired")
+    return bundle
+
+
+class ClientSession:
+    """Agent side of an ML-KEM-768 session: verify the gateway's signed key against the pinned identity,
+    encapsulate to it, sign the ciphertext, then send AES-256-GCM sealed requests."""
+
+    def __init__(self, gw: Gateway, agent: Principal, pinned_sha3: str):
         self.gw = gw
-        ct, shared = crypto.get_backend().kem_encaps(gw.kem_public_key)
+        bundle = verify_gateway_bundle(gw.kem_bundle(), pinned_sha3)
+        bsha = bundle_sha3(bundle)
+        ct, shared = crypto.get_backend().kem_encaps(crypto.b64d(bundle.kem_public_key))
         opened = gw.open_session(agent.signed(SessionOpen, CTX_SESSION, agent_id=agent.id, kem_ciphertext=crypto.b64e(ct),
-                                              gateway_key_id=gw.kem_key_id, issued_at=ts(now_utc())))
+                                              gateway_key_id=bundle.key_id, bundle_sha3=bsha, issued_at=ts(now_utc())))
         self.session_id = opened["session_id"]
-        self.key = crypto.derive_session_key(shared, self.session_id)
+        self.key = crypto.derive_session_key(shared, self.session_id, bsha)
 
     def call(self, mode, req: AuthorizationRequest, tamper_ciphertext=False):
         nonce, ct = crypto.aead_encrypt(self.key, req.model_dump_json().encode(), f"{self.session_id}|{mode}".encode())
@@ -77,13 +110,14 @@ class World:
 
     ROLES = ("human", "procurement", "payments", "research")
 
-    def __init__(self, gw: Gateway, suffix=""):
-        self.gw, self.suffix = gw, suffix
+    def __init__(self, gw: Gateway, suffix="", pinned=None):
+        self.gw, self.suffix, self.pinned = gw, suffix, pinned
 
     @classmethod
     def create(cls, gw: Gateway, tag="sim"):
         """`tag` marks who drives this world (ui, cli, ...); ids get a unique suffix so worlds never collide."""
-        w = cls(gw, f".{tag}-{secrets.token_hex(2)}")
+        # Trust on first use: pin the identity of the gateway this world is created on.
+        w = cls(gw, f".{tag}-{secrets.token_hex(2)}", pinned=gw.kem_bundle()["identity_key_sha3"])
         w.human = w.add_principal("human-001", "human")
         w.procurement = w.add_agent("procurement-agent")
         w.payments = w.add_agent("payments-agent")
@@ -122,11 +156,16 @@ class World:
         return d
 
     def request(self, agent, amount, chain=(), beneficiary="Vendor-A", purpose=PURPOSE, action="purchase",
-                expires_in=timedelta(minutes=10)):
+                expires_in=timedelta(minutes=10), authority=None):
+        scope = chain[-1] if chain else self.mandate
+        if authority is None:  # cite the clause this payment relies on
+            payees = scope.allowed_beneficiaries
+            authority = Authority(scope_id=scope.delegation_id if chain else scope.mandate_id, action=action,
+                                  beneficiary_index=payees.index(beneficiary) if beneficiary in payees else None)
         intent = agent.signed(TransactionIntent, CTX_INTENT, transaction_id=_id("T"), mandate_id=self.mandate.mandate_id,
                               agent_id=agent.id, action=action, amount=amount, beneficiary=beneficiary, purpose=purpose,
                               nonce=secrets.token_urlsafe(18), expires_at=ts(now_utc() + expires_in),
-                              delegation_chain=[d.delegation_id for d in chain])
+                              delegation_chain=[d.delegation_id for d in chain], authority=authority.model_dump())
         return AuthorizationRequest(intent=intent, mandate=self.mandate, delegations=list(chain))
 
     @staticmethod
@@ -137,16 +176,26 @@ class World:
     def review(self, transaction_id, approve, signer=None):
         return sign_review(self.human, transaction_id, approve, signer)
 
+    def revocation(self, target_agent=None, target_delegation=None, issuer=None, reason="Reported compromised",
+                   expires_in=timedelta(minutes=10), signer=None):
+        """A signed revocation under the current mandate (`signer` lets tests forge one)."""
+        issuer, now = issuer or self.human, now_utc()
+        return (signer or issuer).signed(
+            Revocation, CTX_REVOCATION, revocation_id=_id("R"), mandate_id=self.mandate.mandate_id, issuer_id=issuer.id,
+            target_agent_id=target_agent.id if target_agent else None,
+            target_delegation_id=target_delegation.delegation_id if target_delegation else None,
+            reason=reason, nonce=secrets.token_urlsafe(18), issued_at=ts(now), expires_at=ts(now + expires_in))
+
     def to_dict(self):
         """Wallet form for the terminal simulator. Contains SECRET KEYS: demo use only."""
         keys = {r: {"id": p.id, "kind": p.kind, "pk": crypto.b64e(p.public_key), "sk": crypto.b64e(p.secret_key)}
                 for r in self.ROLES for p in [getattr(self, r)]}
         return {"principals": keys, "mandate": self.mandate.model_dump(), "d_pay": self.d_pay.model_dump(),
-                "d_research": self.d_research.model_dump()}
+                "d_research": self.d_research.model_dump(), "gateway_identity_sha3": self.pinned}
 
     @classmethod
     def from_dict(cls, gw, data):
-        w = cls(gw)
+        w = cls(gw, pinned=data.get("gateway_identity_sha3"))
         for role, k in data["principals"].items():
             setattr(w, role, Principal(k["id"], k["kind"], crypto.b64d(k["pk"]), crypto.b64d(k["sk"])))
         w.mandate = Mandate(**data["mandate"])
@@ -154,4 +203,4 @@ class World:
         return w
 
     def open_session(self, agent):
-        return ClientSession(self.gw, agent)
+        return ClientSession(self.gw, agent, self.pinned)

@@ -1,5 +1,7 @@
 """AI risk engine. Advisory only: it returns a 0-100 score and reason codes; the gateway
 consults it after every hard check has passed, so it can raise CHALLENGE but never grant."""
+import logging
+
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
@@ -9,16 +11,17 @@ SPLIT_WINDOW_COUNT = 2  # earlier committed transactions in the window that make
 
 
 class RiskEngine:
-    def __init__(self, threshold=60, model_path=None):
+    def __init__(self, threshold=60, model_path=None, pubkey_path=None):
         from . import train
         self.threshold = threshold
         try:
-            self.forest, info = train.load(model_path or train.MODEL_PATH)
-            self.model_info = {"source": "trained", **info}
+            self.forest, info = train.load(model_path or train.MODEL_PATH, pubkey_path or train.PUB_PATH)
+            self.model_info = {"source": "trained", "signature_verified": True, **info}
         except (ValueError, OSError) as e:
             # Advisory-only model: fall back to training in memory rather than refusing to start.
+            logging.getLogger("mantis").warning("AI risk model not loaded (%s); training a fresh one in memory", e)
             self.forest, info = train.fit(threshold)
-            self.model_info = {"source": "built-in", "note": f"{e}; trained in memory", **info}
+            self.model_info = {"source": "built-in", "signature_verified": False, "note": f"{e}; trained in memory", **info}
 
     @staticmethod
     def purpose_similarity(authorized: str, requested: str) -> float:

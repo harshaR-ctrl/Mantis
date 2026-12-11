@@ -37,7 +37,7 @@ def test_end_to_end_over_http(client):
     assert [a["mode"] for a in tx["attempts"]] == ["verify", "execute"]
     audit = client.get("/audit").json()
     assert audit["chain"]["valid"] and audit["events"][-1]["kind"] == "execute"
-    revoked = client.post("/agents/http-procurement/revoke").json()
+    revoked = client.post("/revocations", json=w.revocation(target_agent=w.procurement).model_dump()).json()
     assert revoked["contained_delegations"] == [w.d_pay.delegation_id]
     again = w.request(w.payments, 1_000 * INR, chain=[w.d_pay]).model_dump()
     assert client.post("/execute", json=again).json()["decision"] == "REVOKE"
@@ -55,19 +55,25 @@ def test_errors_have_clear_status_codes(client):
     req["intent"]["amount"] = 1000.5
     assert client.post("/execute", json=req).status_code == 422  # floats are never accepted for money
     assert client.get("/transactions/T-nope").status_code == 404
-    assert client.post("/agents/ghost/revoke").status_code == 404
+    unsigned = w.revocation(target_agent=w.procurement).model_dump() | {"signature": "AAAA"}
+    r = client.post("/revocations", json=unsigned)
+    assert (r.status_code, r.json()["error"]) == (401, "REVOCATION_SIGNATURE_INVALID")
+    assert client.post("/agents/http-procurement/revoke").status_code in (404, 405)  # unsigned route is gone
 
 
 def test_ml_kem_session_over_http(client):
     w = _seed_over_http(client)
     info = client.get("/sessions/kem-public-key").json()
     assert info["algorithm"] == "ML-KEM-768"
-    ct, shared = crypto.get_backend().kem_encaps(crypto.b64d(info["public_key"]))
+    pinned = crypto.sha3_256_hex(crypto.b64d(info["identity_public_key"]))
+    bundle = sim.verify_gateway_bundle(info, pinned)
+    ct, shared = crypto.get_backend().kem_encaps(crypto.b64d(bundle.kem_public_key))
     from mantis.gateway import now_utc, ts
+    bsha = sim.bundle_sha3(bundle)
     so = w.payments.signed(SessionOpen, CTX_SESSION, agent_id=w.payments.id, kem_ciphertext=crypto.b64e(ct),
-                           gateway_key_id=info["key_id"], issued_at=ts(now_utc()))
+                           gateway_key_id=bundle.key_id, bundle_sha3=bsha, issued_at=ts(now_utc()))
     sid = client.post("/sessions", json=so.model_dump()).json()["session_id"]
-    key = crypto.derive_session_key(shared, sid)
+    key = crypto.derive_session_key(shared, sid, bsha)
     req = w.request(w.payments, 5_000 * INR, chain=[w.d_pay])
     nonce, sealed = crypto.aead_encrypt(key, req.model_dump_json().encode(), f"{sid}|execute".encode())
     out = client.post(f"/sessions/{sid}/execute", json={"nonce": crypto.b64e(nonce), "ciphertext": crypto.b64e(sealed)}).json()
@@ -158,6 +164,6 @@ def test_playground_payments_cover_accepted_rejected_and_hold(client):
     approved = client.post(f"/demo/review/{held['transaction_id']}", json={"approve": True}).json()
     assert approved["settlement"]["status"] == "SETTLED"
 
-    client.post(f"/agents/{world['agents']['procurement']}/revoke")
+    assert client.post("/demo/revoke", json={"target": "procurement"}).status_code == 200
     assert pay(amount=1_000)["decision"] == "REVOKE"
     assert client.post("/demo/pay", json={"agent": "payments", "amount": -5, "beneficiary": "Vendor-A", "purpose": "x"}).status_code == 422

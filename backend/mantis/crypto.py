@@ -188,9 +188,11 @@ def b64d(text: str) -> bytes:
         raise CryptoError("invalid base64") from e
 
 
-def derive_session_key(shared_secret: bytes, session_id: str) -> bytes:
-    """AES-256 key from an ML-KEM-768 shared secret, bound to the session id."""
-    return HKDF(algorithm=hashes.SHA3_256(), length=32, salt=session_id.encode(), info=b"MANTIS/v1/session").derive(shared_secret)
+def derive_session_key(shared_secret: bytes, session_id: str, bundle_sha3: str) -> bytes:
+    """AES-256 key from an ML-KEM-768 shared secret, bound to the session id and to the signed gateway key bundle,
+    so a session can never be mixed with another gateway key."""
+    return HKDF(algorithm=hashes.SHA3_256(), length=32, salt=session_id.encode(),
+                info=b"MANTIS/v1/session|" + bundle_sha3.encode()).derive(shared_secret)
 
 
 def aead_encrypt(key: bytes, plaintext: bytes, aad: bytes):

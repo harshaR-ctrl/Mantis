@@ -28,8 +28,8 @@ MANTIS binds authority to **signed bytes**, using algorithms built to survive qu
 
 | What | Algorithm | Standard | Role in MANTIS |
 |---|---|---|---|
-| Digital signatures | **ML-DSA-65** (CRYSTALS-Dilithium) | FIPS 204, NIST level 3 | Signs the human's mandate, every agent-to-agent delegation, every transaction intent, human approvals, agent registration proofs and session handshakes |
-| Key establishment | **ML-KEM-768** (CRYSTALS-Kyber) | FIPS 203, NIST level 3 | Agent-to-gateway session keys |
+| Digital signatures | **ML-DSA-65** (CRYSTALS-Dilithium) | FIPS 204, NIST level 3 | Signs the human's mandate, every agent-to-agent delegation, every transaction intent, human approvals, revocations, agent registration proofs, session handshakes, the gateway's ML-KEM key bundle and the AI model's manifest |
+| Key establishment | **ML-KEM-768** (CRYSTALS-Kyber) | FIPS 203, NIST level 3 | Agent-to-gateway session keys; the gateway's key is signed by its identity key and pinned by clients |
 | Encryption | **AES-256-GCM** with HKDF-SHA3-256 | SP 800-38D | Seals requests and responses inside each ML-KEM session |
 | Hashing | **SHA3-256** | FIPS 202 | Hash-linked audit trail; key and message fingerprints |
 
@@ -57,7 +57,8 @@ cryptographic check stops it.
 3. **Delegation chain:** ML-DSA-65 verify of every hop. A child's scope can only narrow, never widen.
 4. **Intent signature:** ML-DSA-65 verify over the canonical bytes of the exact request (amount, payee, purpose,
    nonce, expiry, chain). Changing a single byte invalidates it.
-5. **Deterministic policy:** expiry, nonce replay, revocation, payee, action, per-transaction and cumulative budgets.
+5. **Deterministic policy:** expiry, nonce replay, revocation, payee, action, the intent's cited authority (which
+   scope, payee slot and action it relies on), per-transaction and cumulative budgets.
 6. **AI risk (advisory only):** a trained Isolation Forest plus TF-IDF purpose drift give a 0–100 score; at 60 or
    above the payment goes **on hold** for the owner. It can never approve something that failed steps 1–5.
 7. **Settle and record:** only an allowed request reaches the simulated settlement. Every outcome is appended to the
@@ -158,7 +159,8 @@ mantis> setup                              create a human + 3 agents with ML-DSA
 mantis> pay 25000                          signed payment over an ML-KEM-768 session  → allowed
 mantis> pay 5000 --tamper-to Vendor-B      bytes changed after signing                → intent signature invalid
 mantis> replay                             resend a captured signed request           → nonce replayed
-mantis> revoke procurement                 revoke an agent and its delegations
+mantis> revoke procurement                 owner-signed revocation of an agent and its delegations
+mantis> mitm                               swap the gateway's ML-KEM key              → refused: identity didn't match
 mantis> run all                            every demonstration scenario
 ```
 
@@ -175,6 +177,10 @@ mantis> run all                            every demonstration scenario
 | Split a large payment into small ones | Cumulative budget per mandate and per delegation |
 | Rewrite history in the database | SHA3-256 hash chain verification |
 | Tamper with a session message | AES-256-GCM authentication with session-bound AAD |
+| Man-in-the-middle swaps the gateway's ML-KEM key | Key bundle signed by the gateway's ML-DSA-65 identity; client pins the identity fingerprint |
+| Revoke an assistant without permission | Revocation must be ML-DSA-65 signed by the mandate owner (or the delegating agent, downstream only), once |
+| Swap or edit the AI model file | Signed manifest checked against a pinned model-signing key; refused model is retrained in memory |
+| Cite a different payee slot, scope or action | Signed authority citation must match the scope exactly |
 | Pay for something the owner never approved (e.g. gift cards) | AI checker: reason does not match the signed purpose → on hold |
 | Several payments in quick succession | AI checker: repeat-payment signal and trained model → on hold |
 
@@ -183,7 +189,7 @@ mantis> run all                            every demonstration scenario
 - **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), joblib
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
 - **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
-- **Tests:** 70 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
+- **Tests:** 92 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
   scenario, the dashboard's demo endpoints and the model training
 
 ## Running it (Windows)
@@ -202,18 +208,22 @@ script with talking points, and `WORKING.md` for how it works and exactly when a
 
 ## Scope and limits
 
-This is a local prototype. Settlement is simulated, and no real banking rails or funds are involved. Demo keys for
-simulated agents are stored unencrypted on disk. The ML-KEM gateway key changes on every restart and is not yet signed
-or pinned. The revocation endpoint has no authentication. The AI risk model is trained on synthetic data, and its fingerprint
-check catches a damaged model file but not a deliberate swap, because the fingerprint is stored next to it.
+This is a local prototype. Settlement is simulated, and no real banking rails or funds are involved.
+- **Keys at rest:** demo keys for simulated agents, the gateway's identity key and the model-signing key are stored
+  unencrypted on disk.
+- **First contact:** clients pin the gateway's identity the first time they see it (trust on first use). An attacker
+  present at that very first `setup` would be pinned instead; compare the fingerprint `mantis start` prints.
+- **Model pin:** the first `mantis train` on a machine pins its model-signing key. Anyone who can write both the model
+  files and `backend/config/model_signing.pub` can replace the pin.
+- **AI model:** trained on synthetic data; it is a demo signal, not a fraud model.
+- **Classical fallback:** signatures are post-quantum only; hybrid (post-quantum plus classical) is not built yet.
 
 ## Future work
 
-- **Before real use:** sign-in for owners and owner-signed revocation; a real payment connection (UPI, Razorpay or
+- **Before real use:** sign-in for owners; a real payment connection (UPI, Razorpay or
   Stripe in test mode); keys in secure hardware or a cloud key vault; PostgreSQL so several gateways can share budgets.
 - **AI checker:** train on each owner's real history; add inputs such as time of day and first payment to a new shop;
-  learn from the owner's yes/no answers; match reasons by meaning with a small language model; sign the model file
-  with ML-DSA-65.
+  learn from the owner's yes/no answers; match reasons by meaning with a small language model.
 - **For owners:** approvals on the phone, a permission builder, time and frequency limits, spending reports, and a
   short undo window for large payments.
 - **Security:** hybrid signatures (post-quantum plus classical), publishing the history fingerprint publicly every

@@ -42,6 +42,9 @@ const REASONS = {
   BUDGET_SPLITTING_SUSPECTED: 'Many small payments in a row — may be a big payment cut into pieces.',
   LARGE_SHARE_OF_BUDGET: 'Uses most of the budget in one go.',
   ANOMALOUS_PATTERN: 'Unusual compared with normal payments.',
+  AUTHORITY_CITATION_MISMATCH: "The payment points at the wrong part of the owner's permission.",
+  REVOCATION_SIGNATURE_INVALID: "The block request was not signed by who it claims.",
+  REVOCATION_NOT_AUTHORIZED: 'Only the owner, or the assistant that handed on the power, can block this assistant.',
 }
 const who = (obj) => obj === 'mandate' ? "Owner's permission" : obj === 'intent' ? 'Payment request' : 'Hand-over to next assistant'
 const plain = (code) => REASONS[code] ?? code.toLowerCase().replaceAll('_', ' ')
@@ -819,12 +822,12 @@ function PaymentTester({ onOpenProof }) {
       return r
     })
     if (p === 'revoke') return act(async () => {
-      const w = await fresh()
-      await api(`/agents/${w.agents.procurement}/revoke`, { method: 'POST' })
+      await fresh()
+      await api('/demo/revoke', { method: 'POST', body: JSON.stringify({ target: 'procurement' }) })
       const body = { ...PAY_DEFAULT, amount: 1000 }
       setForm(body)
       const r = await send(body)
-      setNote('Revoked procurement-agent, then the payments agent it delegated to tried to pay ₹1,000.')
+      setNote('The owner signed a block on the main assistant, then the payments assistant it handed power to tried to pay ₹1,000.')
       return r
     })
     if (p === 'split') return act(async () => {
