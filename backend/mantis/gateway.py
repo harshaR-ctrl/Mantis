@@ -5,6 +5,8 @@ deterministic policy -> AI risk -> decision -> settlement (ALLOW only) -> audit.
 Fails closed: the first failing cryptographic stage stops the pipeline.
 """
 import json
+import time
+from collections import Counter
 import sqlite3
 import threading
 import uuid
@@ -89,6 +91,7 @@ class Gateway:
         self.kem_public_key, self._kem_secret_key = self.crypto.kem_keygen()
         self.kem_key_id = crypto.sha3_256_hex(self.kem_public_key)
         self._sessions = {}
+        self.ops = Counter()  # crypto operations performed by this gateway since start
 
     # ---------- helpers ----------
     def crypto_info(self):
@@ -101,14 +104,31 @@ class Gateway:
             row = self.db.execute("SELECT * FROM principals WHERE id=?", (pid,)).fetchone()
         return dict(row) if row else None
 
-    def _verify(self, payload: dict, signature_b64, public_key_b64, ctx) -> bool:
+    def _verify(self, payload: dict, signature_b64, public_key_b64, ctx, trace=None, label=None, signer_id=None) -> bool:
+        """ML-DSA-65 verification over canonical bytes. With `trace`, records what was proven, for the dashboard."""
         try:
-            return self.crypto.verify(crypto.b64d(public_key_b64), crypto.canonical_bytes(payload), crypto.b64d(signature_b64), ctx)
+            pk, msg, sig = crypto.b64d(public_key_b64), crypto.canonical_bytes(payload), crypto.b64d(signature_b64)
         except crypto.CryptoError:
-            return False
+            pk, msg, sig = b"", b"", b""
+        start = time.perf_counter_ns()
+        ok = bool(pk and msg and sig) and self.crypto.verify(pk, msg, sig, ctx)
+        elapsed = (time.perf_counter_ns() - start) / 1000
+        with self.lock:
+            self.ops["ml_dsa_verify_ok" if ok else "ml_dsa_verify_fail"] += 1
+        if trace is not None:
+            trace.append({"object": label, "signer": signer_id, "algorithm": self.crypto.sig_alg, "context": ctx.decode(),
+                          "message_bytes": len(msg), "message_sha3": crypto.sha3_256_hex(msg), "signature_bytes": len(sig),
+                          "public_key_bytes": len(pk), "public_key_sha3": crypto.sha3_256_hex(pk), "valid": ok,
+                          "verify_us": round(elapsed, 1)})
+        return ok
 
-    def _verify_model(self, model, ctx, signer):
-        return signer is not None and self._verify(model.model_dump(mode="json"), model.signature, signer["public_key"], ctx)
+    def _verify_model(self, model, ctx, signer, trace=None, label=None):
+        return signer is not None and self._verify(model.model_dump(mode="json"), model.signature, signer["public_key"], ctx,
+                                                   trace, label, signer["id"])
+
+    def crypto_ops(self):
+        with self.lock:
+            return {k: self.ops[k] for k in ("ml_dsa_verify_ok", "ml_dsa_verify_fail", "ml_kem_decaps", "aes_gcm_open", "aes_gcm_seal")}
 
     # ---------- registry / mandates / delegations ----------
     def register_principal(self, reg: AgentRegistration):
@@ -172,7 +192,7 @@ class Gateway:
                          {"delegation_id": d.delegation_id, "mandate_id": d.mandate_id, "parent": d.parent_agent_id, "child": d.child_agent_id})
         return {"delegation_id": d.delegation_id, "status": "registered"}
 
-    def _check_chain(self, mandate, delegations):
+    def _check_chain(self, mandate, delegations, trace=None):
         """Verify every hop from the mandate's grantee to the last child.
         Returns (reason_codes, revoked?, effective_scope, final_holder)."""
         codes, revoked_agents = [], []
@@ -184,7 +204,7 @@ class Gateway:
                 codes.append("CHAIN_LINK_INVALID")
             elif not child or child["kind"] != "agent":
                 codes.append("DELEGATE_UNKNOWN")
-            elif not self._verify_model(d, CTX_DELEGATION, parent):
+            elif not self._verify_model(d, CTX_DELEGATION, parent, trace, f"delegation {d.delegation_id}"):
                 codes.append("DELEGATION_SIGNATURE_INVALID")
             else:
                 for p in (parent, child):
@@ -212,6 +232,7 @@ class Gateway:
         now = now_utc()
         checks = dict.fromkeys(STAGES, "NOT_RUN")
         reasons, policy_details, risk, decision, revoke_targets = [], [], None, None, []
+        trace = []  # every ML-DSA-65 verification this request needed, in pipeline order
 
         def fail(stage, codes, verdict="BLOCK"):
             checks[stage] = "FAIL"
@@ -230,7 +251,7 @@ class Gateway:
             owner = self._principal(m.owner_id)
             if not owner or owner["kind"] != "human" or owner["status"] != "active":
                 decision = fail("mandate_signature", ["MANDATE_OWNER_INVALID"])
-            elif not self._verify_model(m, CTX_MANDATE, owner):
+            elif not self._verify_model(m, CTX_MANDATE, owner, trace, "mandate"):
                 decision = fail("mandate_signature", ["MANDATE_SIGNATURE_INVALID"])
             elif it.mandate_id != m.mandate_id:
                 decision = fail("mandate_signature", ["INTENT_MANDATE_MISMATCH"])
@@ -239,7 +260,7 @@ class Gateway:
 
         scope = m
         if not decision:
-            codes, revoke_targets, scope, holder = self._check_chain(m, dels)
+            codes, revoke_targets, scope, holder = self._check_chain(m, dels, trace)
             if not codes and [d.delegation_id for d in dels] != it.delegation_chain:
                 codes = ["CHAIN_REFERENCE_MISMATCH"]
             if not codes and holder != it.agent_id:
@@ -250,7 +271,7 @@ class Gateway:
                 checks["delegation_chain"] = "PASS"
 
         if not decision:
-            if self._verify_model(it, CTX_INTENT, agent):
+            if self._verify_model(it, CTX_INTENT, agent, trace, "intent"):
                 checks["intent_signature"] = "PASS"
             else:
                 decision = fail("intent_signature", ["INTENT_SIGNATURE_INVALID"])
@@ -280,6 +301,7 @@ class Gateway:
             "settlement": {"status": state, "settlement_id": None},
             "crypto": self.crypto_info(),
             "intent": it.model_dump(mode="json"),
+            "crypto_trace": trace,
         }
         if channel:
             result["channel"] = channel
@@ -304,7 +326,10 @@ class Gateway:
             "risk_score": result["risk"]["score"], "settlement": result["settlement"]["status"],
             "agent_id": it.agent_id, "amount": it.amount, "beneficiary": it.beneficiary, "mandate_id": m.mandate_id,
             "intent_sha3": crypto.sha3_256_hex(crypto.canonical_bytes(it.model_dump(mode="json"))),
-            "attempt_id": cur.lastrowid, "channel": f"{channel['kem']} + {channel['aead']}" if channel else "direct"})
+            "attempt_id": cur.lastrowid, "channel": f"{channel['kem']} + {channel['aead']}" if channel else "direct",
+            "signatures_verified": sum(t["valid"] for t in trace), "signatures_failed": sum(not t["valid"] for t in trace)})
+        link = self.db.execute("SELECT hash, prev_hash FROM audit_events WHERE event_id=?", (result["audit_event_id"],)).fetchone()
+        result["audit"] = {"event_id": result["audit_event_id"], "hash": link["hash"], "prev_hash": link["prev_hash"], "hash_algorithm": "SHA3-256"}
         self.db.execute("UPDATE transactions SET result=? WHERE attempt_id=?", (json.dumps(result), cur.lastrowid))
         return result
 
@@ -430,7 +455,9 @@ class Gateway:
             sid = "S-" + uuid.uuid4().hex
             expires = now_utc() + SESSION_TTL
             self._sessions = {k: v for k, v in self._sessions.items() if v["expires"] > now_utc()}  # prune expired
-            self._sessions[sid] = {"agent_id": s.agent_id, "key": crypto.derive_session_key(shared, sid), "expires": expires}
+            self._sessions[sid] = {"agent_id": s.agent_id, "key": crypto.derive_session_key(shared, sid), "expires": expires,
+                                   "kem_ciphertext_bytes": len(crypto.b64d(s.kem_ciphertext))}
+            self.ops["ml_kem_decaps"] += 1
             return {"session_id": sid, "expires_at": ts(expires), "kem": self.crypto.kem_alg, "aead": "AES-256-GCM"}
 
     def sealed_call(self, session_id, mode, msg: SealedMessage):
@@ -447,7 +474,13 @@ class Gateway:
             raise GatewayError("INVALID_REQUEST", 422) from None
         if req.intent.agent_id != sess["agent_id"]:
             raise GatewayError("SESSION_AGENT_MISMATCH", 403)
-        result = self.authorize(req, mode, channel={"kem": self.crypto.kem_alg, "aead": "AES-256-GCM", "session_id": session_id})
+        with self.lock:
+            self.ops["aes_gcm_open"] += 1
+        result = self.authorize(req, mode, channel={"kem": self.crypto.kem_alg, "aead": "AES-256-GCM", "kdf": "HKDF-SHA3-256",
+                                                    "session_id": session_id, "kem_ciphertext_bytes": sess["kem_ciphertext_bytes"],
+                                                    "request_ciphertext_bytes": len(crypto.b64d(msg.ciphertext))})
+        with self.lock:
+            self.ops["aes_gcm_seal"] += 1
         nonce, ct = crypto.aead_encrypt(sess["key"], json.dumps(result).encode(), f"{session_id}|{mode}|response".encode())
         return {"nonce": crypto.b64e(nonce), "ciphertext": crypto.b64e(ct)}
 
@@ -480,7 +513,7 @@ class Gateway:
                 "SELECT substr(created_at, 1, 16), decision, COUNT(*) FROM transactions WHERE mode='execute' AND created_at >= ?"
                 " GROUP BY 1, 2 ORDER BY 1", (ts(now_utc() - TIMELINE_WINDOW),))]
             return {"seq": seq, "changed": True, "chain": audit.verify(self.db), "events": events,
-                    "stats": {"decisions": decisions, "settled_amount": amount, "settlements": count,
+                    "stats": {"crypto_ops": self.crypto_ops(), "decisions": decisions, "settled_amount": amount, "settlements": count,
                               "pending_review": pending, "timeline": timeline}}
 
     def mandate_view(self, mandate_id, extra_agents=()):

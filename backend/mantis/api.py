@@ -6,7 +6,9 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StrictBool
+from typing import Annotated
+
+from pydantic import BaseModel, Field, StrictBool
 
 from . import crypto, demo, sim
 from .gateway import Gateway, GatewayError
@@ -17,6 +19,10 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 class DemoReview(BaseModel):
     approve: StrictBool
+
+
+class Playground(BaseModel):
+    message: Annotated[str, Field(min_length=1, max_length=1000)]
 
 
 def create_app(db_path=None) -> FastAPI:
@@ -85,6 +91,20 @@ def create_app(db_path=None) -> FastAPI:
         if not attempts:
             raise HTTPException(404, "transaction not found")
         return {"transaction_id": transaction_id, "attempts": attempts}
+
+    @app.get("/crypto/info")
+    def crypto_info():
+        return crypto.describe()
+
+    @app.get("/crypto/benchmark")
+    def crypto_benchmark(request: Request):
+        if not getattr(request.app.state, "benchmark", None):  # measured once per process, then cached
+            request.app.state.benchmark = crypto.benchmark()
+        return request.app.state.benchmark
+
+    @app.post("/crypto/playground")
+    def crypto_playground(body: Playground):
+        return crypto.playground(body.message)
 
     @app.get("/activity")
     def activity(request: Request, since: int = 0):

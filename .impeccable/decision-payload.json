@@ -1,0 +1,102 @@
+{
+  "title": "Pick a look for MANTIS",
+  "question": "The roll assigned the Component Datasheet. Keep it, take an alternate, or re-roll.",
+  "options": [
+    {
+      "id": "assigned",
+      "kind": "assigned",
+      "label": "Component datasheet",
+      "kicker": "THE ROLL",
+      "lineage": "semiconductor and crypto-module datasheets engineers read every week",
+      "thesis": "Each algorithm presented like a chip's spec sheet, with a graph comparing it to the old ones.",
+      "palette": ["#ffffff", "#111418", "#16307a", "#e6ebf5"],
+      "materials": ["spec tables with footnotes", "characteristic-curve graph paper", "part-number header band"],
+      "viewport": "Top bar with tabs; a log-scale 'bytes vs microseconds' characteristic plot dominates, quantum-safe region shaded, spec table beside it, latest request's verdict on one reversed plate below.",
+      "risk": "Can read dry or academic if the plot and header band are set timidly.",
+      "raised": [
+        {"from": "challenger-mono-marketing", "raise": "Every algorithm claim sits beside the live measurement that proves it."},
+        {"from": "challenger-timetable", "raise": "Exactly one element per screen goes to a reversed plate: the newest request's verdict."},
+        {"from": "challenger-centre-rail", "raise": "States are printed marks as well as colour: filled valid, struck invalid, hollow not reached."},
+        {"from": "challenger-exposure", "raise": "Neutrals step on one strict tonal ramp; every quantity is set in tabular figures."},
+        {"from": "challenger-zoo-map", "raise": "One region owns the first viewport: the PQC-versus-classical plot."},
+        {"from": "challenger-doujin", "raise": "Every hash and transaction code links to its exact place in the audit chain."}
+      ],
+      "html": ".impeccable/mocks/decision/assigned.html"
+    },
+    {
+      "id": "model-pick",
+      "kind": "pick",
+      "label": "Banknote print",
+      "kicker": "IMPECCABLE’S PICK",
+      "lineage": "security printing on banknotes and cheques: guilloche, microprint, serial numbers",
+      "thesis": "The dashboard printed like a banknote: fine line patterns, serial numbers, hard to fake.",
+      "palette": ["#e9efe4", "#1f4d3d", "#20262b", "#b08a3e"],
+      "materials": ["guilloche linework", "microprint rules", "serial-number numerals"],
+      "viewport": "Same shell and tabs; the comparison sits inside a guilloche-framed panel and each signature carries a serial number.",
+      "risk": "Familiar 'security' trope; the linework can turn into decoration that competes with the data.",
+      "html": ".impeccable/mocks/decision/model-pick.html"
+    },
+    {
+      "id": "challenger-mono-marketing", "kind": "challenger", "catalogId": "digital-design-canon-monochrome-product-marketing",
+      "label": "Monochrome product page", "verdict": "declined", "lineage": "software marketing pages",
+      "thesis": "Near-black on white, one accent, every claim next to a screenshot.", "palette": ["#fafafa", "#111111", "#3355ff"],
+      "materials": ["neutral scale", "framed screenshots"], "viewport": "Claim and proof pairs down the page.",
+      "case": "Fuses into a generic SaaS admin, which the brief rules out.", "risk": "Indistinguishable from any analytics product.",
+      "kept": "Every claim paired with the proof that backs it."
+    },
+    {
+      "id": "challenger-timetable", "kind": "challenger", "catalogId": "rw-timetable-slide-rack",
+      "label": "Timetable slides", "verdict": "declined", "lineage": "1970s pocket airline timetables",
+      "thesis": "One type size, raked glass slides on a goldenrod bed.", "palette": ["#d9a521", "#2b2f33", "#f3efe2", "#c8341c"],
+      "materials": ["tinted glass", "single type size"], "viewport": "A raked rack of slides travelled sideways.",
+      "case": "Single size and raked panels hurt reading dense byte counts during a live pitch.", "risk": "Too novel to follow live.",
+      "kept": "One reversed plate per screen for the element that matters most."
+    },
+    {
+      "id": "challenger-doujin", "kind": "challenger", "catalogId": "pop-culture-shelf-doujin-event-catalog",
+      "label": "Convention catalog", "verdict": "declined", "lineage": "fan convention circle catalogs",
+      "thesis": "Hundreds of stamp-size cells keyed to a hall map.", "palette": ["#e8e6df", "#1a1a1a", "#2f7de1"],
+      "materials": ["newsprint", "stamp-size thumbnails"], "viewport": "A packed numbered grid with a folded map.",
+      "case": "No audience identification; density reads as clutter for judges.", "risk": "Too dense to follow live.",
+      "kept": "Every code links straight to its physical position."
+    },
+    {
+      "id": "challenger-centre-rail", "kind": "challenger", "catalogId": "rw-centre-rail-reference-setting",
+      "label": "Reference edition", "verdict": "declined", "lineage": "wide-margin scholarly editions",
+      "thesis": "Two columns around a rail of keys, hairline ruled.", "palette": ["#efe9dc", "#1b1b1b", "#b8321f"],
+      "materials": ["bone paper", "one-pixel ruling"], "viewport": "Twin columns with apparatus in the margin.",
+      "case": "Engineers know the reference register, but it reads as a book, not a working product.", "risk": "Reads as a document, not a tool.",
+      "kept": "States printed as marks: filled, struck, bracketed."
+    },
+    {
+      "id": "challenger-zoo-map", "kind": "challenger", "catalogId": "aww2-zoo-gardens-guide-map",
+      "label": "Guide map", "verdict": "declined", "lineage": "zoo and garden guide maps",
+      "thesis": "Swelling lobes of flat colour divided by coastlines.", "palette": ["#8ed462", "#f5f1e4", "#2c2e2a", "#ff705d"],
+      "materials": ["flat colour lobes", "capsule labels"], "viewport": "One lobe dominating the screen.",
+      "case": "Playful register undercuts cryptographic credibility.", "risk": "Reads as a children's map.",
+      "kept": "One area owns the first viewport."
+    },
+    {
+      "id": "challenger-exposure", "kind": "challenger", "catalogId": "operate-b-exposure-record-zone-sheets",
+      "label": "Darkroom record", "verdict": "declined", "lineage": "darkroom printers' exposure records",
+      "thesis": "Translucent sheets over an eleven-step zone ramp, hatched for load.", "palette": ["#d8d6d0", "#3a3a3a", "#c4317a"],
+      "materials": ["tracing paper", "hatch density"], "viewport": "Overlapping sheets with stop-deltas.",
+      "case": "Hatching for load and conflict has no meaning in signature verification.", "risk": "Metaphor the audience must decode.",
+      "kept": "Tones snapped to one strict ramp; quantities in tabular figures."
+    }
+  ],
+  "reroll": {"registers": ["safer", "bolder"]},
+  "buildPath": {"value": "code"},
+  "canon": true,
+  "canonCard": {
+    "kind": "canon",
+    "label": "The usual",
+    "thesis": "A dark security console with cards, glowing accents and big counters.",
+    "palette": ["#0b0f17", "#e5e7eb", "#22d3ee"],
+    "materials": ["dark cards", "glow accents"],
+    "viewport": "Sidebar, stat cards across the top, charts and a log below.",
+    "risk": "Looks like every SOC and crypto dashboard, which the brief rules out.",
+    "html": ".impeccable/mocks/decision/canon.html"
+  },
+  "steer": true
+}

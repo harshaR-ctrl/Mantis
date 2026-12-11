@@ -117,3 +117,18 @@ def test_dashboard_cannot_approve_for_a_human_whose_key_it_does_not_hold(client)
     assert client.post("/execute", json=req.model_dump()).json()["decision"] == "CHALLENGE"
     r = client.post(f"/demo/review/{req.intent.transaction_id}", json={"approve": True})
     assert (r.status_code, r.json()["error"]) == (409, "OWNER_KEY_NOT_HELD_BY_DASHBOARD")
+
+
+def test_crypto_showcase_endpoints(client):
+    info = client.get("/crypto/info").json()
+    assert (info["signature"]["algorithm"], info["signature"]["standard"], info["signature"]["public_key_bytes"]) == ("ML-DSA-65", "FIPS 204", 1952)
+    assert (info["kem"]["algorithm"], info["kem"]["standard"], info["kem"]["ciphertext_bytes"]) == ("ML-KEM-768", "FIPS 203", 1088)
+    rows = {r["name"]: r for r in client.get("/crypto/benchmark").json()["rows"]}
+    assert set(rows) == {"ML-DSA-65", "Ed25519", "ML-KEM-768", "X25519"}
+    assert rows["ML-DSA-65"]["quantum_safe"] and not rows["Ed25519"]["quantum_safe"]
+    assert rows["Ed25519"]["output_bytes"] == 64 and rows["ML-DSA-65"]["output_bytes"] == 3309
+    pg = client.post("/crypto/playground", json={"message": "pay 25000 to Vendor-A"}).json()
+    assert pg["signature"]["verified"] is True and pg["signature"]["tampered_verified"] is False
+    assert pg["signature"]["signature_bytes"] == 3309 and pg["kem"]["shared_secrets_match"] is True
+    assert client.post("/crypto/playground", json={"message": "x" * 1001}).status_code == 422
+    assert client.get("/activity").json()["stats"]["crypto_ops"]["ml_dsa_verify_ok"] >= 1

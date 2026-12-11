@@ -182,3 +182,28 @@ def test_ml_kem_session_carries_sealed_request(gw, world):
         session.call("execute", pay(world, agent=world.procurement, chain=[]))
     with pytest.raises(GatewayError, match="SESSION_DECRYPT_FAILED"):
         session.call("execute", pay(world), tamper_ciphertext=True)
+
+
+def test_every_result_carries_a_post_quantum_proof_trace(gw, world):
+    res = gw.authorize(pay(world), mode="execute")
+    trace = res["crypto_trace"]
+    assert [t["object"] for t in trace] == ["mandate", f"delegation {world.d_pay.delegation_id}", "intent"]
+    intent = trace[-1]
+    assert intent["valid"] and intent["algorithm"] == "ML-DSA-65" and intent["context"] == "MANTIS/v1/intent"
+    assert (intent["signature_bytes"], intent["public_key_bytes"]) == (3309, 1952) and intent["signer"] == world.payments.id
+    assert intent["message_bytes"] > 0 and len(intent["message_sha3"]) == 64 and intent["verify_us"] >= 0
+    assert res["audit"]["prev_hash"] != res["audit"]["hash"] and len(res["audit"]["hash"]) == 64
+
+    bad = gw.authorize(world.tamper(pay(world), amount=1), mode="execute")
+    assert bad["crypto_trace"][-1]["valid"] is False
+    ops = gw.crypto_ops()
+    assert ops["ml_dsa_verify_ok"] >= 6 and ops["ml_dsa_verify_fail"] == 1
+
+
+def test_sealed_session_reports_its_ml_kem_handshake(gw, world):
+    res = world.open_session(world.payments).call("execute", pay(world))
+    ch = res["channel"]
+    assert (ch["kem"], ch["kem_ciphertext_bytes"], ch["kdf"], ch["aead"]) == ("ML-KEM-768", 1088, "HKDF-SHA3-256", "AES-256-GCM")
+    assert ch["request_ciphertext_bytes"] > 1000
+    ops = gw.crypto_ops()
+    assert ops["ml_kem_decaps"] == 1 and ops["aes_gcm_open"] == 1 and ops["aes_gcm_seal"] == 1

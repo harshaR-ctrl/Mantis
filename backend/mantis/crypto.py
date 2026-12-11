@@ -203,3 +203,99 @@ def aead_decrypt(key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes) -> byt
         return AESGCM(key).decrypt(nonce, ciphertext, aad)
     except (InvalidTag, ValueError) as e:
         raise CryptoError("AES-256-GCM authentication failed") from e
+
+
+# ---------- showcase: what is in use, how it compares to classical crypto, and a live playground ----------
+SHOWCASE_CTX = b"MANTIS/v1/playground"
+
+
+def describe():
+    """Algorithms in use, with sizes read from the live backend (not hard-coded)."""
+    b = get_backend()
+    pk, sk = b.sig_keygen()
+    sig = b.sign(sk, b"size probe", SHOWCASE_CTX)
+    kpk, ksk = b.kem_keygen()
+    ct, ss = b.kem_encaps(kpk)
+    return {
+        "backend": b.name, "real_pqc": b.is_real,
+        "signature": {"algorithm": b.sig_alg, "standard": "FIPS 204", "nist_level": 3, "family": "Module-lattice (CRYSTALS-Dilithium)",
+                      "public_key_bytes": len(pk), "secret_key_bytes": len(sk), "signature_bytes": len(sig),
+                      "used_for": ["human mandates", "agent delegations", "transaction intents", "human reviews",
+                                   "agent registration proofs", "session handshakes"]},
+        "kem": {"algorithm": b.kem_alg, "standard": "FIPS 203", "nist_level": 3, "family": "Module-lattice (CRYSTALS-Kyber)",
+                "public_key_bytes": len(kpk), "ciphertext_bytes": len(ct), "shared_secret_bytes": len(ss),
+                "used_for": ["agent-to-gateway session keys"]},
+        "aead": {"algorithm": "AES-256-GCM", "standard": "NIST SP 800-38D", "kdf": "HKDF-SHA3-256",
+                 "note": "256-bit keys keep ~128-bit security against Grover's algorithm",
+                 "used_for": ["sealing requests and responses inside ML-KEM sessions"]},
+        "hash": {"algorithm": "SHA3-256", "standard": "FIPS 202", "used_for": ["audit hash chain", "key and message fingerprints"]},
+    }
+
+
+def _median_us(fn, rounds):
+    import statistics
+    import time
+    samples = []
+    for _ in range(rounds):
+        t = time.perf_counter_ns()
+        fn()
+        samples.append(time.perf_counter_ns() - t)
+    return round(statistics.median(samples) / 1000, 1)
+
+
+def benchmark(rounds=30):
+    """Measured on this machine: post-quantum algorithms next to the classical ones a quantum computer breaks."""
+    from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+    b = get_backend()
+    msg = os.urandom(512)
+    pk, sk = b.sig_keygen()
+    sig = b.sign(sk, msg, SHOWCASE_CTX)
+    ed = ed25519.Ed25519PrivateKey.generate()
+    ed_pub, ed_sig = ed.public_key(), ed.sign(msg)
+    kpk, ksk = b.kem_keygen()
+    ct, _ = b.kem_encaps(kpk)
+    xa, xb = x25519.X25519PrivateKey.generate(), x25519.X25519PrivateKey.generate().public_key()
+    raw = lambda k: len(k.public_bytes_raw())  # noqa: E731
+    rows = [
+        {"name": b.sig_alg, "kind": "signature", "quantum_safe": b.is_real, "standard": "FIPS 204",
+         "public_key_bytes": len(pk), "output_bytes": len(sig), "output": "signature",
+         "keygen_us": _median_us(b.sig_keygen, rounds), "ops": {"sign": _median_us(lambda: b.sign(sk, msg, SHOWCASE_CTX), rounds),
+                                                                "verify": _median_us(lambda: b.verify(pk, msg, sig, SHOWCASE_CTX), rounds)}},
+        {"name": "Ed25519", "kind": "signature", "quantum_safe": False, "standard": "RFC 8032 (broken by Shor's algorithm)",
+         "public_key_bytes": raw(ed_pub), "output_bytes": len(ed_sig), "output": "signature",
+         "keygen_us": _median_us(ed25519.Ed25519PrivateKey.generate, rounds), "ops": {"sign": _median_us(lambda: ed.sign(msg), rounds),
+                                                                                       "verify": _median_us(lambda: ed_pub.verify(ed_sig, msg), rounds)}},
+        {"name": b.kem_alg, "kind": "key exchange", "quantum_safe": b.is_real, "standard": "FIPS 203",
+         "public_key_bytes": len(kpk), "output_bytes": len(ct), "output": "ciphertext",
+         "keygen_us": _median_us(b.kem_keygen, rounds), "ops": {"encapsulate": _median_us(lambda: b.kem_encaps(kpk), rounds),
+                                                                "decapsulate": _median_us(lambda: b.kem_decaps(ksk, ct), rounds)}},
+        {"name": "X25519", "kind": "key exchange", "quantum_safe": False, "standard": "RFC 7748 (broken by Shor's algorithm)",
+         "public_key_bytes": raw(xb), "output_bytes": raw(xa.public_key()), "output": "public share",
+         "keygen_us": _median_us(x25519.X25519PrivateKey.generate, rounds), "ops": {"exchange": _median_us(lambda: xa.exchange(xb), rounds)}},
+    ]
+    return {"rounds": rounds, "message_bytes": len(msg), "backend": b.name, "rows": rows}
+
+
+def playground(message: str):
+    """Fresh ephemeral keys: sign + verify the message, verify a one-character tamper, and run a KEM round trip."""
+    import time
+    b = get_backend()
+    msg = message.encode("utf-8")
+    tampered = msg[:-1] + bytes([msg[-1] ^ 1]) if msg else b"\x01"
+    t = time.perf_counter_ns
+    t0 = t(); pk, sk = b.sig_keygen(); t1 = t(); sig = b.sign(sk, msg, SHOWCASE_CTX); t2 = t()
+    ok = b.verify(pk, msg, sig, SHOWCASE_CTX); t3 = t()
+    bad = b.verify(pk, tampered, sig, SHOWCASE_CTX)
+    k0 = t(); kpk, ksk = b.kem_keygen(); k1 = t(); ct, ss = b.kem_encaps(kpk); k2 = t(); ss2 = b.kem_decaps(ksk, ct); k3 = t()
+    us = lambda a, z: round((z - a) / 1000, 1)  # noqa: E731
+    return {
+        "signature": {"algorithm": b.sig_alg, "context": SHOWCASE_CTX.decode(), "message_bytes": len(msg),
+                      "public_key_bytes": len(pk), "signature_bytes": len(sig),
+                      "public_key_hex": pk[:32].hex(), "signature_hex": sig[:32].hex(), "message_sha3": sha3_256_hex(msg),
+                      "verified": ok, "tampered_message": tampered.decode("utf-8", "replace"), "tampered_verified": bad,
+                      "keygen_us": us(t0, t1), "sign_us": us(t1, t2), "verify_us": us(t2, t3)},
+        "kem": {"algorithm": b.kem_alg, "public_key_bytes": len(kpk), "ciphertext_bytes": len(ct), "shared_secret_bytes": len(ss),
+                "ciphertext_hex": ct[:32].hex(), "shared_secret_sha3": sha3_256_hex(ss),
+                "shared_secrets_match": ss == ss2, "keygen_us": us(k0, k1), "encaps_us": us(k1, k2), "decaps_us": us(k2, k3)},
+        "real_pqc": b.is_real,
+    }
