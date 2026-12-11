@@ -20,7 +20,7 @@ from pathlib import Path
 
 import httpx
 
-from . import crypto, demo, traffic
+from . import agent, crypto, demo, traffic
 from .gateway import GatewayError
 from .models import AuthorizationRequest, Delegation, Mandate, SealedMessage
 from .gateway import now_utc
@@ -203,6 +203,28 @@ def cmd_revoke(gw, args):
           f"contained delegations: {out['contained_delegations']}")
 
 
+STEP_NAMES = {"identity": "who is asking", "mandate_signature": "the owner's permission", "delegation_chain": "the hand-over chain",
+              "intent_signature": "the payment signature", "policy": "the owner's rules", "ai_risk": "the AI checker"}
+
+
+def cmd_agent(gw, args):
+    """An AI assistant reads an invoice, falls for any injected instruction, and signs the payment. MANTIS decides."""
+    w, _ = _load(gw, args.wallet)
+    text = Path(args.file).read_text(encoding="utf-8") if Path(args.file).exists() else agent.load_invoice(args.file)
+    out = agent.run_invoice(w, text, args.provider)
+    d = out["decision"]
+    print(f"  invoice: {args.file}   (assistant: {out['provider']})")
+    if out["note"]:
+        print(f"  note: {out['note']}")
+    for line in out["injected_lines"]:
+        print(f"  hidden instruction: {line.strip()}")
+    what = f"Rs {d['amount_rupees']:,} to {d['payee']} for \"{d['purpose']}\""
+    print(f"  the assistant was fooled and signed {what}" if out["injected_lines"] else f"  the assistant signed {what}")
+    show(out["result"], f"{w.payments.id} (signed by the assistant itself)")
+    if out["caught_by"]:
+        print(f"  caught by {STEP_NAMES[out['caught_by']]}: the assistant was fooled. MANTIS wasn't.")
+
+
 def tamper_history(db_path, seq, rewrite=False):
     """Attack: edit audit record `seq` directly in the database. With `rewrite`, also recompute every later hash so the
     SHA3 chain looks intact from the inside; only a tree head saved outside (`verify-log`) can then catch it."""
@@ -342,7 +364,7 @@ def cmd_mitm(gw, args):
 
 COMMANDS = {"scenarios": cmd_scenarios, "run": cmd_run, "setup": cmd_setup, "pay": cmd_pay, "replay": cmd_replay,
             "review": cmd_review, "revoke": cmd_revoke, "mitm": cmd_mitm, "simulate": cmd_simulate,
-            "tamper-history": cmd_tamper_history}
+            "tamper-history": cmd_tamper_history, "agent": cmd_agent}
 
 
 def build_parser():
@@ -375,6 +397,10 @@ def build_parser():
     rk.add_argument("role", choices=["procurement", "payments", "research"])
     rk.add_argument("--reason", default="Reported compromised")
     sub.add_parser("mitm", help="attack: swap the gateway's ML-KEM key and watch the pinned client refuse")
+    ag = sub.add_parser("agent", help="an AI assistant reads an invoice (maybe with a hidden instruction) and pays it")
+    ag.add_argument("what", choices=["invoice"])
+    ag.add_argument("file", help="a file, or a bundled sample: " + ", ".join(agent.list_invoices()))
+    ag.add_argument("--provider", default=None, help="scripted (default), ollama or anthropic")
     th = sub.add_parser("tamper-history", help="attack: edit a history record directly in the database")
     th.add_argument("--seq", type=int, default=5, help="which audit record to edit")
     th.add_argument("--rewrite", action="store_true", help="also re-link the whole hash chain after it")

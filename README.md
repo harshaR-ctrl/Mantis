@@ -64,7 +64,7 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 193 tests
+../.venv/Scripts/python -m pytest -q                                  # 200 tests
 ../.venv/Scripts/python -m mantis.train                               # train + sign the risk model (~/.mantis key)
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 
@@ -92,6 +92,8 @@ mantis> pay 9000 --purpose "gift cards for a crypto wallet"   # CHALLENGE
 mantis> review T-xxxxxxxx --approve             # the human's ML-DSA-signed approval -> SETTLED
 mantis> revoke procurement                      # owner-signed revocation + containment of its delegations
 mantis> mitm                                    # attack: swapped gateway key is refused (pinned identity)
+mantis> agent invoice 2_redirect_payee.txt      # an AI assistant is fooled by a hidden instruction; MANTIS rejects it
+mantis> agent invoice 3_gift_cards.txt --provider anthropic   # same with Claude (pip install anthropic; ant auth login)
 mantis> run all --delay 2                       # every attack scenario, fresh agents each
 ```
 

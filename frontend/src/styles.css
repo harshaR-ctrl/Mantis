@@ -377,3 +377,7 @@ button.chip.on { border-color: var(--note); background: var(--paper-3); }
 .importance { margin: 10px 0; max-width: 640px; }
 @media (max-width: 760px) { .shap-list li { grid-template-columns: 1fr; gap: 2px; } }
 .treehead { margin-bottom: 16px; } .treehead .slip-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
+
+/* prompt-injection demo */
+.invoice { background: var(--paper-2); border: 1px solid var(--rule); border-radius: var(--radius-inner); padding: 12px 14px; font-family: var(--mono); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0 6px; }
+.invoice .injected, .injected-key { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--ink); border-radius: 4px; }
