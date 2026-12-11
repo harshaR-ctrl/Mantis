@@ -751,7 +751,10 @@ function Proof({ event, seq }) {
           <h2>Why this decision</h2>
           <p className="serialno">{it.transaction_id} · {source(it.agent_id)} · {localTime(event.at)}</p>
         </div>
-        <Stamp decision={r.decision} />
+        <div className="proof-tools">
+          <a className="button-link" href={`${API}/ap2/export/${it.transaction_id}`} target="_blank" rel="noreferrer" download={`${it.transaction_id}-ap2.json`}>Export (AP2 format)</a>
+          <Stamp decision={r.decision} />
+        </div>
       </div>
 
       <Verdict decision={r.decision} state={tx.state} mode={r.mode} reasons={r.reason_codes} amount={it.amount} beneficiary={it.beneficiary}>

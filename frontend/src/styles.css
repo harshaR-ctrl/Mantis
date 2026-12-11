@@ -381,3 +381,6 @@ button.chip.on { border-color: var(--note); background: var(--paper-3); }
 /* prompt-injection demo */
 .invoice { background: var(--paper-2); border: 1px solid var(--rule); border-radius: var(--radius-inner); padding: 12px 14px; font-family: var(--mono); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0 6px; }
 .invoice .injected, .injected-key { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--ink); border-radius: 4px; }
+.proof-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.button-link { display: inline-flex; align-items: center; min-height: 40px; padding: 8px 16px; border: 1px solid var(--rule); border-radius: 999px; background: var(--paper-2); color: var(--ink); font-weight: 600; text-decoration: none; }
+.button-link:hover { background: var(--paper-3); border-color: var(--note-2); }

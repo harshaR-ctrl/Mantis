@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StrictBool
 
-from . import agent, bench, crypto, demo, sim
+from . import agent, ap2, bench, crypto, demo, sim
 from .gateway import Gateway, GatewayError
 from .models import (AgentRegistration, AuthorizationRequest, Delegation, Id, Mandate, Review, Revocation, SealedMessage,
                      SessionOpen, Text)
@@ -195,6 +195,11 @@ def create_app(db_path=None) -> FastAPI:
     def activity(request: Request, since: int = 0):
         """Polled by the dashboard (~1 s). Anything any client does appends an audit event, so it shows up here."""
         return gw(request).activity(since)
+
+    @app.get("/ap2/export/{transaction_id}")
+    def ap2_export(transaction_id: str, request: Request):
+        """The payment as AP2-shaped Intent / Cart / Payment mandates, with MANTIS's signatures attached."""
+        return ap2.export(gw(request), transaction_id)
 
     @app.get("/bench/results")
     def bench_results():

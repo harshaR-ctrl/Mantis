@@ -64,7 +64,7 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 203 tests
+../.venv/Scripts/python -m pytest -q                                  # 206 tests
 ../.venv/Scripts/python -m mantis.train                               # train + sign the risk model (~/.mantis key)
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 
@@ -144,6 +144,8 @@ frontend/      React + React Flow security console
 | GET | `/transactions/{id}` | All verify and execute attempts |
 | GET | `/sessions/kem-public-key` | `{bundle, identity_public_key, identity_key_sha3}`: the ML-KEM-768 key, its key ID, creation and expiry, signed by the gateway's ML-DSA-65 identity key (context `MANTIS/v1/gateway-kem`) |
 | POST | `/sessions` | Opens a session from an ML-KEM ciphertext signed by the agent. It must name the current bundle's SHA3-256 (`bundle_sha3`), which is also bound into the HKDF session key. |
+| GET | `/ap2/export/{transaction_id}` | The payment as AP2-shaped Intent / Cart / Payment mandates plus `mantis_extension` (signatures, hand-over chain, verdict); see `docs/AP2_MAPPING.md` |
+| GET | `/bench/results` | The last `mantis bench` results |
 | GET | `/log/tree-head` | A freshly signed Merkle tree head (`MANTIS/v1/tree-head`, ML-DSA-65 by the gateway identity) over every audit record; also published automatically every 64 records |
 | GET | `/log/inclusion/{seq}?tree_size=` | Merkle inclusion proof for one audit record, plus the record so the verifier can recompute its SHA3-256 |
 | GET | `/log/consistency?from=&to=` | Merkle consistency proof: the first tree is a prefix of the second |
