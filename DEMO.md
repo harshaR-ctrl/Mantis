@@ -178,7 +178,7 @@ review T-xxxxxxxx --approve
 | Is the cryptography real? | Yes. It runs real FIPS 204/203 implementations from the `pqcrypto` library. The tests check standard key and signature sizes, and the dashboard would show a red banner if the fake mock mode were on. |
 | Signing takes 25 ms. Isn't that slow? | That's this library's signing speed, and it happens once per request on the assistant's side. Verification at the gateway is under 1 ms. |
 | Why ML-DSA-65? | It's the NIST standard at security level 3, a balance between size and strength. The crypto adapter is swappable. |
-| Why not hybrid (classical plus PQC)? | It isn't hybrid yet; that is the next phase of work. |
+| Why hybrid (classical plus PQC)? | `mantis start` runs in hybrid mode: every signature is ML-DSA-65 **and** Ed25519 over the same bytes, and both must verify. If either algorithm is ever broken, the other still holds. The Payments tab shows both locks for every signed object. |
 | How does the assistant know it's the real gateway? | The gateway has a long-lived ML-DSA-65 identity key that signs its tunnel key. The assistant pins that identity's fingerprint at setup and refuses any key it didn't sign. The weak point is first contact: compare the fingerprint `mantis start` prints with the one `setup` pinned. |
 | Can anyone block an assistant? | No. A block is signed by the owner, or by the assistant that handed on the power, and only applies to that owner's permission. |
 | Could someone swap the AI model? | The model's manifest is signed with a separate key kept outside the project, and the gateway checks it against a pinned public key. A swapped or edited model is refused, and the gateway trains a fresh one in memory instead. |

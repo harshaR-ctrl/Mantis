@@ -748,19 +748,23 @@ function Proof({ event, seq }) {
         </li>
         <li>
           <h3><span className="step-n">2</span>Every signature checked</h3>
+          {(r.crypto?.signature_mode === 'hybrid') && <p className="muted small">Hybrid mode: every object carries a new quantum-safe lock <b>and</b> a classic lock over the same bytes. Both must match, so breaking one algorithm is not enough.</p>}
           <div className="table-wrap flat">
             <table className="sig">
-              <thead><tr><th>What was signed</th><th>Signed by</th><th className="num">Check time</th><th>Result</th></tr></thead>
+              <thead><tr><th>What was signed</th><th>Signed by</th><th>New lock <span className="muted">ML-DSA-65</span></th><th>Old lock <span className="muted">Ed25519</span></th><th className="num">Check time</th><th>Result</th></tr></thead>
               <tbody>
                 {expected.map((obj) => {
                   const t = traced[obj]
                   return t ? (
                     <tr key={obj} className={t.valid ? '' : 'bad'}>
-                      <td><b>{who(obj)}</b></td><td>{shortId(t.signer)}</td><td className="num">{us(t.verify_us)}</td>
+                      <td><b>{who(obj)}</b></td><td>{shortId(t.signer)}</td>
+                      <td><Status s={(t.ml_dsa_valid ?? t.valid) ? OK : BAD} /></td>
+                      <td>{t.ed25519_valid == null ? <span className="muted">not required</span> : <Status s={t.ed25519_valid ? OK : BAD} />}</td>
+                      <td className="num">{us(t.verify_us)}</td>
                       <td><Status s={t.valid ? OK : BAD} /></td>
                     </tr>
                   ) : (
-                    <tr key={obj} className="dim"><td><b>{who(obj)}</b></td><td colSpan={2} className="muted">Not checked: an earlier check already failed, so MANTIS stopped</td><td><Status s={SKIPPED} /></td></tr>
+                    <tr key={obj} className="dim"><td><b>{who(obj)}</b></td><td colSpan={4} className="muted">Not checked: an earlier check already failed, so MANTIS stopped</td><td><Status s={SKIPPED} /></td></tr>
                   )
                 })}
               </tbody>

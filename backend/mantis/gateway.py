@@ -5,6 +5,7 @@ deterministic policy -> AI risk -> decision -> settlement (ALLOW only) -> audit.
 Fails closed: the first failing cryptographic stage stops the pipeline.
 """
 import json
+import os
 import time
 from collections import Counter
 import sqlite3
@@ -23,7 +24,7 @@ from .risk import RiskEngine
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS principals(id TEXT PRIMARY KEY, kind TEXT NOT NULL, public_key TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'active', registered_at TEXT NOT NULL, revoked_at TEXT);
+  status TEXT NOT NULL DEFAULT 'active', registered_at TEXT NOT NULL, revoked_at TEXT, public_key_ed25519 TEXT);
 CREATE TABLE IF NOT EXISTS mandates(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY, mandate_id TEXT NOT NULL, parent_delegation_id TEXT,
   parent_agent_id TEXT NOT NULL, child_agent_id TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -44,7 +45,8 @@ CREATE TABLE IF NOT EXISTS revocation_requests(revocation_id TEXT PRIMARY KEY, n
   at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
+SIGNATURE_MODES = ("pq", "hybrid")
 OUTDATED_DB = "This database was made by an older MANTIS version. Run `.\\mantis reset` and start again."
 
 STAGES = ("identity", "mandate_signature", "delegation_chain", "intent_signature", "policy", "ai_risk")
@@ -94,8 +96,12 @@ def scope_violations(parent, child):
 
 
 class Gateway:
-    def __init__(self, db_path, risk_threshold=60, ai_enabled=True, key_dir=None):
+    def __init__(self, db_path, risk_threshold=60, ai_enabled=True, key_dir=None, signature_mode=None):
         self.crypto = crypto.get_backend()
+        # pq: ML-DSA-65 required. hybrid: ML-DSA-65 AND Ed25519 required. Either way a present signature must verify.
+        self.signature_mode = signature_mode or os.environ.get("MANTIS_SIGNATURE_MODE", "pq")
+        if self.signature_mode not in SIGNATURE_MODES:
+            raise ValueError(f"signature_mode must be one of {SIGNATURE_MODES}")
         self.db = sqlite3.connect(db_path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self._check_schema()
@@ -117,6 +123,11 @@ class Gateway:
         had_tables = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='principals'").fetchone()
         self.db.executescript(SCHEMA)
         row = self.db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        if row is not None and row[0] == "2":  # v2 -> v3: add the Ed25519 key column in place
+            with self.db:
+                self.db.execute("ALTER TABLE principals ADD COLUMN public_key_ed25519 TEXT")
+                self.db.execute("UPDATE meta SET value=? WHERE key='schema_version'", (SCHEMA_VERSION,))
+            row = (SCHEMA_VERSION,)
         if row is None and had_tables or row is not None and row[0] != SCHEMA_VERSION:
             self.db.close()
             raise RuntimeError(OUTDATED_DB)
@@ -149,8 +160,9 @@ class Gateway:
 
     # ---------- helpers ----------
     def crypto_info(self):
-        return {"backend": self.crypto.name, "real_pqc": self.crypto.is_real,
-                "signature_algorithm": self.crypto.sig_alg, "kem_algorithm": self.crypto.kem_alg,
+        return {"backend": self.crypto.name, "real_pqc": self.crypto.is_real, "signature_mode": self.signature_mode,
+                "signature_algorithm": self.crypto.sig_alg + (" + Ed25519" if self.signature_mode == "hybrid" else ""),
+                "kem_algorithm": self.crypto.kem_alg,
                 "hash": "SHA3-256", "aead": "AES-256-GCM"}
 
     def _principal(self, pid):
@@ -163,42 +175,63 @@ class Gateway:
         return principal["status"] != "active" or self.db.execute(
             "SELECT 1 FROM agent_revocations WHERE agent_id=? AND mandate_id=?", (principal["id"], mandate_id)).fetchone() is not None
 
-    def _verify(self, payload: dict, signature_b64, public_key_b64, ctx, trace=None, label=None, signer_id=None) -> bool:
-        """ML-DSA-65 verification over canonical bytes. With `trace`, records what was proven, for the dashboard."""
+    def _ed25519_check(self, msg, sig_b64, pk_b64, ctx):
+        """True/False when the Ed25519 half was checked; None when it is absent and this gateway doesn't require it.
+        A signature that is present must verify, in either mode."""
+        if not sig_b64:
+            return False if self.signature_mode == "hybrid" else None
+        try:
+            ok = bool(pk_b64) and crypto.ed25519_verify(crypto.b64d(pk_b64), msg, crypto.b64d(sig_b64), ctx)
+        except crypto.CryptoError:
+            ok = False
+        with self.lock:
+            self.ops["ed25519_verify_ok" if ok else "ed25519_verify_fail"] += 1
+        return ok
+
+    def _verify(self, payload: dict, signature_b64, public_key_b64, ctx, trace=None, label=None, signer_id=None,
+                ed_signature_b64=None, ed_public_key_b64=None) -> bool:
+        """ML-DSA-65 (and, in hybrid mode, Ed25519) over the same canonical bytes. With `trace`, records what was
+        proven, for the dashboard."""
         try:
             pk, msg, sig = crypto.b64d(public_key_b64), crypto.canonical_bytes(payload), crypto.b64d(signature_b64)
         except crypto.CryptoError:
             pk, msg, sig = b"", b"", b""
         start = time.perf_counter_ns()
-        ok = bool(pk and msg and sig) and self.crypto.verify(pk, msg, sig, ctx)
+        ml_ok = bool(pk and msg and sig) and self.crypto.verify(pk, msg, sig, ctx)
+        ed_ok = self._ed25519_check(msg, ed_signature_b64, ed_public_key_b64, ctx) if msg else False
         elapsed = (time.perf_counter_ns() - start) / 1000
+        ok = ml_ok and ed_ok is not False
         with self.lock:
-            self.ops["ml_dsa_verify_ok" if ok else "ml_dsa_verify_fail"] += 1
+            self.ops["ml_dsa_verify_ok" if ml_ok else "ml_dsa_verify_fail"] += 1
         if trace is not None:
-            trace.append({"object": label, "signer": signer_id, "algorithm": self.crypto.sig_alg, "context": ctx.decode(),
+            trace.append({"object": label, "signer": signer_id, "context": ctx.decode(),
+                          "algorithm": self.crypto.sig_alg, "classical_algorithm": "Ed25519" if ed_ok is not None else None,
                           "message_bytes": len(msg), "message_sha3": crypto.sha3_256_hex(msg), "signature_bytes": len(sig),
                           "public_key_bytes": len(pk), "public_key_sha3": crypto.sha3_256_hex(pk), "valid": ok,
-                          "verify_us": round(elapsed, 1)})
+                          "ml_dsa_valid": ml_ok, "ed25519_valid": ed_ok, "verify_us": round(elapsed, 1)})
         return ok
 
     def _verify_model(self, model, ctx, signer, trace=None, label=None):
         return signer is not None and self._verify(model.model_dump(mode="json"), model.signature, signer["public_key"], ctx,
-                                                   trace, label, signer["id"])
+                                                   trace, label, signer["id"], getattr(model, "signature_ed25519", None),
+                                                   signer.get("public_key_ed25519"))
 
     def crypto_ops(self):
         with self.lock:
-            return {k: self.ops[k] for k in ("ml_dsa_verify_ok", "ml_dsa_verify_fail", "ml_kem_decaps", "aes_gcm_open", "aes_gcm_seal")}
+            return {k: self.ops[k] for k in ("ml_dsa_verify_ok", "ml_dsa_verify_fail", "ed25519_verify_ok", "ed25519_verify_fail",
+                                             "ml_kem_decaps", "aes_gcm_open", "aes_gcm_seal")}
 
     # ---------- registry / mandates / delegations ----------
     def register_principal(self, reg: AgentRegistration):
         body = reg.model_dump(mode="json")
-        proof = body.pop("proof")
-        if not self._verify(body, proof, reg.public_key, CTX_REGISTER):
+        proof, proof_ed = body.pop("proof"), body.pop("proof_ed25519")
+        if not self._verify(body, proof, reg.public_key, CTX_REGISTER, ed_signature_b64=proof_ed,
+                            ed_public_key_b64=reg.public_key_ed25519):
             raise GatewayError("REGISTRATION_PROOF_INVALID")
         with self.lock, self.db:
             try:
-                self.db.execute("INSERT INTO principals(id, kind, public_key, registered_at) VALUES (?,?,?,?)",
-                                (reg.principal_id, reg.kind, reg.public_key, ts(now_utc())))
+                self.db.execute("INSERT INTO principals(id, kind, public_key, registered_at, public_key_ed25519) VALUES (?,?,?,?,?)",
+                                (reg.principal_id, reg.kind, reg.public_key, ts(now_utc()), reg.public_key_ed25519))
             except sqlite3.IntegrityError:
                 raise GatewayError("PRINCIPAL_EXISTS", 409) from None
             audit.append(self.db, ts(now_utc()), "register", None, {"principal_id": reg.principal_id, "kind": reg.kind,

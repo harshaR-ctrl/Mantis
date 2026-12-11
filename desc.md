@@ -29,6 +29,7 @@ MANTIS binds authority to **signed bytes**, using algorithms built to survive qu
 | What | Algorithm | Standard | Role in MANTIS |
 |---|---|---|---|
 | Digital signatures | **ML-DSA-65** (CRYSTALS-Dilithium) | FIPS 204, NIST level 3 | Signs the human's mandate, every agent-to-agent delegation, every transaction intent, human approvals, revocations, agent registration proofs, session handshakes, the gateway's ML-KEM key bundle and the AI model's manifest |
+| Hybrid signatures (default for `mantis start`) | **ML-DSA-65 + Ed25519** | FIPS 204 + RFC 8032 | Every object signed by a person or assistant carries both signatures over the same canonical bytes and context string; both must verify, so breaking one algorithm is not enough. `MANTIS_SIGNATURE_MODE=pq` requires only ML-DSA-65 (a present Ed25519 signature must still be valid). |
 | Key establishment | **ML-KEM-768** (CRYSTALS-Kyber) | FIPS 203, NIST level 3 | Agent-to-gateway session keys; the gateway's key is signed by its identity key and pinned by clients |
 | Encryption | **AES-256-GCM** with HKDF-SHA3-256 | SP 800-38D | Seals requests and responses inside each ML-KEM session |
 | Hashing | **SHA3-256** | FIPS 202 | Hash-linked audit trail; key and message fingerprints |
@@ -217,7 +218,7 @@ mantis> run all                            every demonstration scenario
 - **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), SHAP, joblib
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
 - **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
-- **Tests:** 117 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
+- **Tests:** 125 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
   scenario, the dashboard's demo endpoints and the model training
 
 ## Running it (Windows)
@@ -247,7 +248,8 @@ This is a local prototype. Settlement is simulated, and no real banking rails or
 - **AI model:** the repeat-payment model is trained on synthetic data. The amount-and-time model uses real 2013
   European card payments, a different market from business purchases in India, and catches 19% of real fraud on its
   own. Both are demo signals, not a fraud system.
-- **Classical fallback:** signatures are post-quantum only; hybrid (post-quantum plus classical) is not built yet.
+- **Hybrid scope:** the gateway's own key bundle and the model manifest are ML-DSA-65 only, checked against pinned keys.
+  Ed25519 has no context parameter in the library used, so the context string is prefixed to the signed bytes instead.
 
 ## Future work
 
@@ -257,6 +259,6 @@ This is a local prototype. Settlement is simulated, and no real banking rails or
   learn from the owner's yes/no answers; match reasons by meaning with a small language model.
 - **For owners:** approvals on the phone, a permission builder, time and frequency limits, spending reports, and a
   short undo window for large payments.
-- **Security:** hybrid signatures (post-quantum plus classical), publishing the history fingerprint publicly every
+- **Security:** publishing the history fingerprint publicly every
   hour, hiding the full delegation chain from the gateway, and an outside security review.
 - **Demo:** a hosted one-click demo, a guided tour of the three outcomes, dark mode and regional languages.

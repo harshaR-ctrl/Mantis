@@ -64,7 +64,7 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 117 tests
+../.venv/Scripts/python -m pytest -q                                  # 125 tests
 ../.venv/Scripts/python -m mantis.train                               # train + sign the risk model (~/.mantis key)
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 
@@ -167,6 +167,7 @@ chain), `beneficiary_index` (the payee's position in that scope's signed list) a
 - The mandate carries a `grantee_agent_id` field, which the doc's example omits, so the authority chain has a defined root.
 - **Cumulative budgets** count settled and pending-review amounts per mandate and per delegation.
 - **Revocation** must be signed by the mandate owner (or by an agent, for delegations below its own). An owner's revocation never affects another owner's mandates.
+- **Hybrid signatures**: `MANTIS_SIGNATURE_MODE=hybrid` (what `mantis start` sets) requires ML-DSA-65 **and** Ed25519 on every object signed by a person or assistant, over the same canonical bytes; Ed25519 signs `len(ctx) ‖ ctx ‖ bytes` because the library has no context parameter. `pq` (the code default) requires ML-DSA-65 only, but a present Ed25519 signature must still verify. Registrations carry both public keys, signed into the proof. Version-2 databases are upgraded in place.
 - **Gateway identity** is an ML-DSA-65 key created on first start in `backend/keys/` (next to the database; `MANTIS_KEY_DIR` overrides). It signs a new ML-KEM-768 key bundle on every start, valid 24 hours. Clients pin its fingerprint at `setup` (trust on first use): a man-in-the-middle present at that very first contact would be pinned instead, so compare the fingerprint `mantis start` prints with the one `setup` shows.
 - **Risk model** is trained on deterministic synthetic data by `mantis train` (also run by `mantis setup`). Its manifest is signed by a model-signing key kept outside the repository (`~/.mantis/model_signing.json`, `MANTIS_MODEL_KEY_PATH`); the first training run pins its public key in `backend/config/model_signing.pub` (`MANTIS_MODEL_PUBKEY_PATH`). The gateway refuses a model whose manifest doesn't verify under the pinned key, logs why, and trains a fresh model in memory instead. A second model learns normal amounts and times of day from the real ULB credit-card dataset (284,807 card payments, 492 frauds, ODbL), which `mantis train` downloads to `backend/data/ulb/` and checks by SHA3-256; on held-out real payments it catches 19.1% of frauds at 2.9% false alarms. `MANTIS_RISK_HOUR` pins the hour of day (the tests use 14). Every AI score carries SHAP values (`risk.explanation`): each input's share of the push toward unusual (+) or normal (−); the explainers are built at training time and stored in the signed model file. Both are demo signals, not a fraud model.
 - **Keys at rest**: the gateway identity and model-signing secret keys are unencrypted JSON files, like the demo wallet.

@@ -40,6 +40,8 @@ exit /b 0
 
 :start
 call :need || exit /b 1
+rem the demo runs hybrid signatures: ML-DSA-65 AND Ed25519 must both verify
+if not defined MANTIS_SIGNATURE_MODE set "MANTIS_SIGNATURE_MODE=hybrid"
 if not exist "%ROOT%frontend\dist\index.html" (
   pushd "%ROOT%frontend" & call npm run build --silent & popd
 )

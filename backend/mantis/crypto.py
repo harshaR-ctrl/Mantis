@@ -13,6 +13,7 @@ import unicodedata
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -166,11 +167,37 @@ def _normalize(value):
     return value
 
 
+SIGNATURE_FIELDS = ("signature", "signature_ed25519")
+
+
 def canonical_bytes(obj: dict) -> bytes:
     """Deterministic bytes for signing: NFC strings, sorted keys, no whitespace, UTF-8,
-    integers only, and the `signature` field excluded."""
-    body = {k: v for k, v in obj.items() if k != "signature"}
+    integers only, and the signature fields excluded (both signatures cover the same bytes)."""
+    body = {k: v for k, v in obj.items() if k not in SIGNATURE_FIELDS}
     return json.dumps(_normalize(body), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+# ---------- Ed25519, the classical half of hybrid signatures ----------
+def _ed_message(msg: bytes, ctx: bytes) -> bytes:
+    """Ed25519 here has no context parameter, so the context is prefixed (length, then bytes) for domain separation."""
+    return bytes([len(ctx)]) + ctx + msg
+
+
+def ed25519_keygen():
+    sk = Ed25519PrivateKey.generate()
+    return sk.public_key().public_bytes_raw(), sk.private_bytes_raw()
+
+
+def ed25519_sign(sk: bytes, msg: bytes, ctx: bytes) -> bytes:
+    return Ed25519PrivateKey.from_private_bytes(sk).sign(_ed_message(msg, ctx))
+
+
+def ed25519_verify(pk: bytes, msg: bytes, sig: bytes, ctx: bytes) -> bool:
+    try:
+        Ed25519PublicKey.from_public_bytes(pk).verify(sig, _ed_message(msg, ctx))
+        return True
+    except Exception:  # bad signature, wrong length, malformed key: all fail closed
+        return False
 
 
 def sha3_256_hex(data: bytes) -> str:

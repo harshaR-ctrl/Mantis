@@ -11,6 +11,7 @@ Paise = Annotated[StrictInt, Field(ge=0, le=10**13)]  # integer minor units, nev
 Action = Literal["compare", "purchase"]
 Text = Annotated[str, Field(min_length=1, max_length=300)]
 Sig = Annotated[str, Field(min_length=1, max_length=8000)]
+EdSig = Annotated[str, Field(min_length=1, max_length=200)]  # Ed25519 key or signature, base64
 
 # ML-DSA context strings: a signature for one object type is never valid for another.
 CTX_MANDATE = b"MANTIS/v1/mandate"
@@ -42,6 +43,7 @@ class Mandate(Strict):
     allowed_actions: Annotated[list[Action], Field(min_length=1)]
     expires_at: Timestamp
     signature: Sig
+    signature_ed25519: EdSig | None = None  # hybrid mode: Ed25519 over the same bytes and context
 
 
 class Delegation(Strict):
@@ -55,6 +57,7 @@ class Delegation(Strict):
     max_budget: Paise
     expires_at: Timestamp
     signature: Sig
+    signature_ed25519: EdSig | None = None  # hybrid mode: Ed25519 over the same bytes and context
 
 
 class Authority(Strict):
@@ -78,6 +81,7 @@ class TransactionIntent(Strict):
     delegation_chain: Annotated[list[Id], Field(max_length=8)]
     authority: Authority
     signature: Sig
+    signature_ed25519: EdSig | None = None  # hybrid mode: Ed25519 over the same bytes and context
 
 
 class AuthorizationRequest(Strict):
@@ -90,7 +94,9 @@ class AgentRegistration(Strict):
     principal_id: Id
     kind: Literal["human", "agent"]
     public_key: Sig  # base64 ML-DSA-65 public key
+    public_key_ed25519: EdSig | None = None  # hybrid mode: the classical key, signed into the proof too
     proof: Sig  # signature over the other fields: proves possession of the secret key
+    proof_ed25519: EdSig | None = None
 
 
 class Review(Strict):
@@ -99,6 +105,7 @@ class Review(Strict):
     approve: StrictBool
     reviewed_at: Timestamp
     signature: Sig
+    signature_ed25519: EdSig | None = None  # hybrid mode: Ed25519 over the same bytes and context
 
 
 class GatewayKemBundle(Strict):
@@ -124,6 +131,7 @@ class Revocation(Strict):
     issued_at: Timestamp
     expires_at: Timestamp
     signature: Sig
+    signature_ed25519: EdSig | None = None  # hybrid mode: Ed25519 over the same bytes and context
 
 
 class SessionOpen(Strict):
@@ -133,6 +141,7 @@ class SessionOpen(Strict):
     bundle_sha3: Hex64  # the signed key bundle the agent verified; also bound into the session key
     issued_at: Timestamp
     signature: Sig  # agent's ML-DSA-65 signature: authenticates the key exchange
+    signature_ed25519: EdSig | None = None
 
 
 class SealedMessage(Strict):

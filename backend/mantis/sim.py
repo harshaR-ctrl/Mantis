@@ -18,25 +18,33 @@ PURPOSE = "Purchase approved office equipment"
 
 @dataclass
 class Principal:
+    """Holds an ML-DSA-65 key and an Ed25519 key, and always signs with both (hybrid); a gateway in `pq` mode
+    simply doesn't require the Ed25519 half."""
     id: str
     kind: str
     public_key: bytes
     secret_key: bytes
+    ed_public_key: bytes | None = None
+    ed_secret_key: bytes | None = None
 
     @classmethod
     def new(cls, pid, kind):
         pk, sk = crypto.get_backend().sig_keygen()
-        return cls(pid, kind, pk, sk)
+        return cls(pid, kind, pk, sk, *crypto.ed25519_keygen())
 
     def sign(self, payload: dict, ctx: bytes) -> str:
         return crypto.b64e(crypto.get_backend().sign(self.secret_key, crypto.canonical_bytes(payload), ctx))
 
+    def sign_ed(self, payload: dict, ctx: bytes):
+        return crypto.b64e(crypto.ed25519_sign(self.ed_secret_key, crypto.canonical_bytes(payload), ctx)) if self.ed_secret_key else None
+
     def signed(self, model_cls, ctx, **fields):
-        return model_cls(**fields, signature=self.sign(fields, ctx))
+        return model_cls(**fields, signature=self.sign(fields, ctx), signature_ed25519=self.sign_ed(fields, ctx))
 
     def registration(self):
-        body = {"principal_id": self.id, "kind": self.kind, "public_key": crypto.b64e(self.public_key)}
-        return AgentRegistration(**body, proof=self.sign(body, CTX_REGISTER))
+        body = {"principal_id": self.id, "kind": self.kind, "public_key": crypto.b64e(self.public_key),
+                "public_key_ed25519": crypto.b64e(self.ed_public_key) if self.ed_public_key else None}
+        return AgentRegistration(**body, proof=self.sign(body, CTX_REGISTER), proof_ed25519=self.sign_ed(body, CTX_REGISTER))
 
 
 def sign_review(human, transaction_id, approve, signer=None):
@@ -193,7 +201,9 @@ class World:
 
     def to_dict(self):
         """Wallet form for the terminal simulator. Contains SECRET KEYS: demo use only."""
-        keys = {r: {"id": p.id, "kind": p.kind, "pk": crypto.b64e(p.public_key), "sk": crypto.b64e(p.secret_key)}
+        b64 = lambda v: crypto.b64e(v) if v else None  # noqa: E731
+        keys = {r: {"id": p.id, "kind": p.kind, "pk": b64(p.public_key), "sk": b64(p.secret_key),
+                    "ed_pk": b64(p.ed_public_key), "ed_sk": b64(p.ed_secret_key)}
                 for r in self.ROLES for p in [getattr(self, r)]}
         return {"principals": keys, "mandate": self.mandate.model_dump(), "d_pay": self.d_pay.model_dump(),
                 "d_research": self.d_research.model_dump(), "gateway_identity_sha3": self.pinned}
@@ -202,7 +212,8 @@ class World:
     def from_dict(cls, gw, data):
         w = cls(gw, pinned=data.get("gateway_identity_sha3"))
         for role, k in data["principals"].items():
-            setattr(w, role, Principal(k["id"], k["kind"], crypto.b64d(k["pk"]), crypto.b64d(k["sk"])))
+            ed = [crypto.b64d(k[f]) if k.get(f) else None for f in ("ed_pk", "ed_sk")]
+            setattr(w, role, Principal(k["id"], k["kind"], crypto.b64d(k["pk"]), crypto.b64d(k["sk"]), *ed))
         w.mandate = Mandate(**data["mandate"])
         w.d_pay, w.d_research = Delegation(**data["d_pay"]), Delegation(**data["d_research"])
         return w
