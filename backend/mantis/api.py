@@ -6,13 +6,13 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StrictBool
 
 from . import crypto, demo, sim
 from .gateway import Gateway, GatewayError
-from .models import AgentRegistration, AuthorizationRequest, Delegation, Mandate, Review, SealedMessage, SessionOpen
+from .models import AgentRegistration, AuthorizationRequest, Delegation, Id, Mandate, Review, SealedMessage, SessionOpen, Text
 
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
@@ -21,8 +21,25 @@ class DemoReview(BaseModel):
     approve: StrictBool
 
 
+class DemoPay(BaseModel):
+    agent: Literal["payments", "procurement", "research"]
+    amount: Annotated[int, Field(gt=0, le=10_000_000)]  # rupees
+    beneficiary: Id
+    purpose: Text
+    tamper: Literal["none", "payee", "amount"] = "none"  # change a signed field after signing
+    mode: Literal["execute", "verify"] = "execute"
+
+
 class Playground(BaseModel):
     message: Annotated[str, Field(min_length=1, max_length=1000)]
+
+
+def new_playground_world(app):
+    world = sim.World.create(app.state.gw, "ui")
+    app.state.world = world
+    app.state.humans[world.human.id] = world.human
+    app.state.last_request = None
+    return world
 
 
 def create_app(db_path=None) -> FastAPI:
@@ -33,8 +50,7 @@ def create_app(db_path=None) -> FastAPI:
                      ai_enabled=os.environ.get("MANTIS_AI_ENABLED", "1") == "1")
         app.state.gw = gw
         app.state.humans = {}  # human ids whose (simulated) secret keys this server holds: dashboard-run worlds only
-        world = sim.World.create(gw, "ui")
-        app.state.humans[world.human.id] = world.human
+        new_playground_world(app)
         yield
         gw.db.close()
 
@@ -102,6 +118,11 @@ def create_app(db_path=None) -> FastAPI:
             request.app.state.benchmark = crypto.benchmark()
         return request.app.state.benchmark
 
+    @app.get("/risk/model")
+    def risk_model(request: Request):
+        info = gw(request).risk.model_info
+        return {k: info[k] for k in ("source", "algorithm", "features", "examples", "metrics", "threshold", "sha3_256", "note", "data", "split", "generated") if k in info}
+
     @app.post("/crypto/playground")
     def crypto_playground(body: Playground):
         return crypto.playground(body.message)
@@ -140,6 +161,43 @@ def create_app(db_path=None) -> FastAPI:
         world, out = demo.run(gw(request), name, tag="ui")
         request.app.state.humans[world.human.id] = world.human
         return out
+
+    # ---- dashboard Playground: a persistent simulated world whose keys this server holds ----
+    def world_summary(w):
+        return {"agents": {r: getattr(w, r).id for r in ("procurement", "payments", "research")}, "human": w.human.id,
+                "mandate_id": w.mandate.mandate_id, "mandate_budget": w.mandate.max_budget, "payments_budget": w.d_pay.max_budget,
+                "allowed_beneficiaries": w.mandate.allowed_beneficiaries}
+
+    @app.get("/demo/world")
+    def get_world(request: Request):
+        return world_summary(request.app.state.world)
+
+    @app.post("/demo/world")
+    def reset_world(request: Request):
+        return world_summary(new_playground_world(request.app))
+
+    @app.post("/demo/pay")
+    def demo_pay(body: DemoPay, request: Request):
+        w = request.app.state.world
+        agent = getattr(w, body.agent)
+        chain = {"payments": [w.d_pay], "research": [w.d_research], "procurement": []}[body.agent]
+        req = w.request(agent, body.amount * sim.INR, chain=chain, beneficiary=body.beneficiary, purpose=body.purpose)
+        if body.tamper == "payee":
+            req = w.tamper(req, beneficiary="Vendor-B" if body.beneficiary != "Vendor-B" else "Vendor-C")
+        elif body.tamper == "amount":
+            req = w.tamper(req, amount=req.intent.amount * 5)
+        request.app.state.last_request = req
+        try:
+            return w.open_session(agent).call(body.mode, req)  # sealed over ML-KEM-768 like a real client
+        except GatewayError:  # e.g. a revoked agent cannot open a session; still show the gateway's verdict
+            return gw(request).authorize(req, body.mode)
+
+    @app.post("/demo/replay")
+    def demo_replay(request: Request):
+        req = getattr(request.app.state, "last_request", None)
+        if req is None:
+            raise GatewayError("NOTHING_TO_REPLAY", 400)
+        return gw(request).authorize(req, "execute")
 
     @app.post("/demo/review/{transaction_id}")
     def demo_review(transaction_id: str, body: DemoReview, request: Request):

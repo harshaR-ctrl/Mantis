@@ -141,7 +141,7 @@ Browser: dashboard  ◀──(polls /activity every second)───────
 |---|---|---|
 | Crypto adapter | `backend/mantis/crypto.py` | ML-DSA-65, ML-KEM-768, AES-256-GCM, SHA3-256, canonical bytes |
 | Gateway | `backend/mantis/gateway.py` | Registry, delegations, the verification pipeline, policy, settlement, revocation, sessions |
-| AI risk | `backend/mantis/risk.py` | Isolation Forest + TF-IDF purpose drift (advisory only) |
+| AI risk | `backend/mantis/risk.py`, `backend/mantis/train.py` | Trained Isolation Forest (loaded from `backend/models/`) + TF-IDF purpose drift (advisory only) |
 | Audit chain | `backend/mantis/audit.py` | SHA3-256 hash-linked events and verification |
 | Simulator | `backend/mantis/client.py`, `sim.py` | The human and agents, holding their own keys |
 | API | `backend/mantis/api.py` | FastAPI routes |

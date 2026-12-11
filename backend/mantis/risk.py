@@ -1,7 +1,5 @@
 """AI risk engine. Advisory only: it returns a 0-100 score and reason codes; the gateway
 consults it after every hard check has passed, so it can raise CHALLENGE but never grant."""
-import numpy as np
-from sklearn.ensemble import IsolationForest
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
@@ -9,19 +7,18 @@ PURPOSE_SIMILARITY_MIN = 0.35
 SPLIT_WINDOW_COUNT = 2  # earlier committed transactions in the window that make this one look split
 
 
-def _synthetic_normal_history(n=600, seed=7):
-    """Deterministic synthetic 'normal' behaviour: moderate budget share, low velocity, long gaps."""
-    rng = np.random.default_rng(seed)
-    share = rng.uniform(0.02, 0.6, n)
-    velocity = rng.poisson(0.3, n).clip(0, 3)
-    gap_min = rng.uniform(30, 1440, n)
-    return np.column_stack([share, velocity, gap_min])
-
 
 class RiskEngine:
-    def __init__(self, threshold=60):
+    def __init__(self, threshold=60, model_path=None):
+        from . import train
         self.threshold = threshold
-        self.forest = IsolationForest(n_estimators=150, contamination=0.02, random_state=7).fit(_synthetic_normal_history())
+        try:
+            self.forest, info = train.load(model_path or train.MODEL_PATH)
+            self.model_info = {"source": "trained", **info}
+        except (ValueError, OSError) as e:
+            # Advisory-only model: fall back to training in memory rather than refusing to start.
+            self.forest, info = train.fit(threshold)
+            self.model_info = {"source": "built-in", "note": f"{e}; trained in memory", **info}
 
     @staticmethod
     def purpose_similarity(authorized: str, requested: str) -> float:
@@ -32,10 +29,11 @@ class RiskEngine:
     def assess(self, *, amount, budget, authorized_purpose, purpose, recent_count, minutes_since_last):
         share = amount / budget if budget else 1.0
         gap = min(minutes_since_last if minutes_since_last is not None else 1440, 1440)
-        anomaly = float(-self.forest.decision_function([[share, recent_count, gap]])[0])  # >0 = outlier
+        from .train import risk_points
+        model_points = float(risk_points(self.forest, [[share, recent_count, gap]], self.model_info["cut"], self.threshold)[0])
         similarity = self.purpose_similarity(authorized_purpose, purpose)
 
-        parts = {"model_anomaly": int(np.clip(50 + anomaly * 250, 0, 100))}
+        parts = {"model_anomaly": int(model_points)}
         reasons = []
         if similarity < PURPOSE_SIMILARITY_MIN:
             parts["purpose_drift"] = int(70 + (PURPOSE_SIMILARITY_MIN - similarity) * 80)

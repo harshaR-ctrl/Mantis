@@ -1,5 +1,5 @@
 @echo off
-rem MANTIS launcher. Usage: mantis <setup|start|sim|demo|test|reset|help> [args]
+rem MANTIS launcher. Usage: mantis <setup|start|sim|demo|train|test|reset|help> [args]
 setlocal
 set "ROOT=%~dp0"
 set "PY=%ROOT%.venv\Scripts\python.exe"
@@ -12,6 +12,7 @@ if /i "%CMD%"=="setup" goto setup
 if /i "%CMD%"=="start" goto start
 if /i "%CMD%"=="sim"   goto sim
 if /i "%CMD%"=="demo"  goto demo
+if /i "%CMD%"=="train" goto train
 if /i "%CMD%"=="test"  goto test
 if /i "%CMD%"=="reset" goto reset
 goto help
@@ -23,6 +24,10 @@ if not exist "%PY%" (
 )
 echo Installing Python packages...
 "%PY%" -m pip install -q -r "%ROOT%backend\requirements.txt" || exit /b 1
+echo Training the AI risk model...
+pushd "%ROOT%backend"
+"%PY%" -m mantis.train || (popd & exit /b 1)
+popd
 echo Building the dashboard...
 pushd "%ROOT%frontend"
 call npm install --silent || (popd & exit /b 1)
@@ -64,6 +69,12 @@ cd /d "%ROOT%backend"
 "%PY%" -m mantis.demo
 exit /b %ERRORLEVEL%
 
+:train
+call :need || exit /b 1
+cd /d "%ROOT%backend"
+"%PY%" -m mantis.train
+exit /b %ERRORLEVEL%
+
 :test
 call :need || exit /b 1
 cd /d "%ROOT%backend"
@@ -88,6 +99,7 @@ echo   mantis start          start the gateway + dashboard and open the browser
 echo   mantis sim            interactive simulator (use a second terminal)
 echo   mantis sim pay 25000  one-shot simulator command (any prompt command works)
 echo   mantis demo           text-only demo of every attack, no server needed
+echo   mantis train          retrain the AI risk model (restart start to load it)
 echo   mantis test           run the test suite
 echo   mantis reset          delete the local database and simulator wallet
 echo.

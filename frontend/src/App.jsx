@@ -4,7 +4,7 @@ import { Background, MarkerType, ReactFlow } from '@xyflow/react'
 const API = import.meta.env.DEV ? '/api' : ''
 const POLL_MS = 1000
 const FEED_KINDS = new Set(['execute', 'verify'])
-const TABS = [['overview', 'Overview'], ['proof', 'Live proof'], ['playground', 'Playground'], ['audit', 'Audit chain']]
+const TABS = [['overview', 'Home'], ['proof', 'Payments'], ['playground', 'Try it'], ['audit', 'History']]
 
 // Status inks for the light security-paper ground; always paired with a distinct glyph and a text label.
 const DECISIONS = {
@@ -15,34 +15,35 @@ const DECISIONS = {
 }
 // Plain-English reason for each code the gateway returns.
 const REASONS = {
-  INTENT_SIGNATURE_INVALID: 'The payment was changed after the agent signed it.',
-  MANDATE_SIGNATURE_INVALID: "The human's mandate signature does not match.",
-  DELEGATION_SIGNATURE_INVALID: 'A delegation signature does not match.',
-  DELEGATION_SCOPE_WIDENED: 'An agent tried to hand on more authority than it had.',
-  CHAIN_LINK_INVALID: 'The chain of delegations is broken.',
-  CHAIN_REFERENCE_MISMATCH: 'The request does not match the delegations it names.',
-  CHAIN_DOES_NOT_REACH_AGENT: 'The delegation chain does not lead to this agent.',
-  DELEGATION_REVOKED: 'An agent in the chain has been revoked.',
-  AGENT_REVOKED: 'This agent has been revoked.',
-  AGENT_UNKNOWN: 'This agent is not registered.',
-  MANDATE_OWNER_INVALID: "The mandate's owner is not a valid human.",
-  INTENT_MANDATE_MISMATCH: 'The payment points at a different mandate.',
-  NONCE_REPLAYED: 'This exact signed request was already used.',
+  INTENT_SIGNATURE_INVALID: 'Someone changed the payment after the assistant signed it.',
+  MANDATE_SIGNATURE_INVALID: "The owner's signature on the permission is fake or broken.",
+  DELEGATION_SIGNATURE_INVALID: 'A hand-over signature is fake or broken.',
+  DELEGATION_SCOPE_WIDENED: 'An assistant tried to give away more power than it had.',
+  CHAIN_LINK_INVALID: 'The chain of permissions is broken.',
+  CHAIN_REFERENCE_MISMATCH: 'The request does not match the permissions it claims.',
+  CHAIN_DOES_NOT_REACH_AGENT: 'The permission chain does not reach this assistant.',
+  DELEGATION_REVOKED: 'An assistant in the chain was blocked by the owner.',
+  AGENT_REVOKED: 'This assistant was blocked by the owner.',
+  AGENT_UNKNOWN: 'This assistant is unknown.',
+  MANDATE_OWNER_INVALID: 'The owner of this permission is not a real person.',
+  INTENT_MANDATE_MISMATCH: 'The payment points at a different permission.',
+  NONCE_REPLAYED: 'This exact request was already used once (copy attack).',
   TRANSACTION_ID_REUSED: 'This transaction ID was already used.',
-  MANDATE_EXPIRED: "The human's mandate has expired.",
-  DELEGATION_EXPIRED: 'A delegation has expired.',
+  MANDATE_EXPIRED: "The owner's permission has expired.",
+  DELEGATION_EXPIRED: 'A hand-over permission has expired.',
   INTENT_EXPIRED: 'The signed request has expired.',
-  BENEFICIARY_NOT_PERMITTED: 'This payee is not allowed by the mandate.',
-  ACTION_NOT_PERMITTED: 'This agent is not allowed to make purchases.',
-  AMOUNT_EXCEEDS_DELEGATED_BUDGET: "The amount is over this agent's budget.",
-  AMOUNT_EXCEEDS_MANDATE_BUDGET: "The amount is over the mandate's budget.",
-  CUMULATIVE_BUDGET_EXCEEDED: "Total spending would go over the mandate's budget.",
-  DELEGATION_CUMULATIVE_BUDGET_EXCEEDED: "Total spending would go over this agent's budget.",
-  PURPOSE_DRIFT: 'The purpose does not match what the human approved.',
-  BUDGET_SPLITTING_SUSPECTED: 'Looks like a large payment split into small ones.',
+  BENEFICIARY_NOT_PERMITTED: 'The owner did not allow paying this person or shop.',
+  ACTION_NOT_PERMITTED: 'This assistant is only allowed to compare prices, not buy.',
+  AMOUNT_EXCEEDS_DELEGATED_BUDGET: "The amount is more than this assistant may spend.",
+  AMOUNT_EXCEEDS_MANDATE_BUDGET: "The amount is more than the owner allowed.",
+  CUMULATIVE_BUDGET_EXCEEDED: "Total spending would go over the owner's limit.",
+  DELEGATION_CUMULATIVE_BUDGET_EXCEEDED: "Total spending would go over this assistant's limit.",
+  PURPOSE_DRIFT: 'The reason for paying does not match what the owner approved.',
+  BUDGET_SPLITTING_SUSPECTED: 'Many small payments in a row — may be a big payment cut into pieces.',
   LARGE_SHARE_OF_BUDGET: 'Uses most of the budget in one go.',
   ANOMALOUS_PATTERN: 'Unusual compared with normal payments.',
 }
+const who = (obj) => obj === 'mandate' ? "Owner's permission" : obj === 'intent' ? 'Payment request' : 'Hand-over to next assistant'
 const plain = (code) => REASONS[code] ?? code.toLowerCase().replaceAll('_', ' ')
 
 // The outcome as a person would say it, from the decision and what happened afterwards.
@@ -50,14 +51,14 @@ function verdictOf(decision, state, mode) {
   const accepted = (title, sub) => ({ tone: 'good', glyph: 'check', title, sub })
   const rejected = (title, sub) => ({ tone: 'critical', glyph: 'x', title, sub })
   if (decision === 'ALLOW')
-    return accepted('Accepted', mode === 'verify' ? 'Dry run: every check passed. Nothing was paid.' : 'Every check passed. The payment was settled (simulated).')
+    return accepted('Accepted', mode === 'verify' ? 'Practice check only: everything was correct. No money was sent.' : 'Everything was correct, so the payment was made (practice money).')
   if (decision === 'CHALLENGE') {
-    if (state === 'SETTLED') return accepted('Accepted', 'Approved by the human with an ML-DSA-65 signature, then settled.')
-    if (state === 'REJECTED') return rejected('Rejected', 'The human declined it. No money moved.')
-    return { tone: 'warning', glyph: 'alert', title: 'On hold', sub: "Every signature is valid, but it needs the human's signed approval before any money moves." }
+    if (state === 'SETTLED') return accepted('Accepted', 'The owner said yes, so the payment was made.')
+    if (state === 'REJECTED') return rejected('Rejected', 'The owner said no. No money was sent.')
+    return { tone: 'warning', glyph: 'alert', title: 'On hold', sub: 'Everything is signed correctly, but something looks unusual. The owner must say yes before any money is sent.' }
   }
-  if (decision === 'REVOKE') return rejected('Rejected', 'An agent in the chain was revoked. No money moved.')
-  return rejected('Rejected', 'No money moved.')
+  if (decision === 'REVOKE') return rejected('Rejected', 'One of the assistants was blocked by the owner. No money was sent.')
+  return rejected('Rejected', 'No money was sent.')
 }
 
 function Verdict({ decision, state, mode, reasons = [], amount, beneficiary, compact, children }) {
@@ -69,16 +70,16 @@ function Verdict({ decision, state, mode, reasons = [], amount, beneficiary, com
         <p className="verdict-title">{v.title}</p>
         <p className="verdict-sub">{amount != null && <b>{inr(amount)} → {beneficiary}. </b>}{v.sub}</p>
         {reasons.length > 0 && (
-          <ul className="verdict-reasons">{reasons.map((c) => <li key={c}>{plain(c)} <code>{c}</code></li>)}</ul>
+          <ul className="verdict-reasons">{reasons.map((c) => <li key={c} title={c}>{plain(c)}</li>)}</ul>
         )}
         {children}
       </div>
     </div>
   )
 }
-const OK = { tone: 'good', glyph: 'check', label: 'Valid' }
-const BAD = { tone: 'critical', glyph: 'x', label: 'Invalid' }
-const SKIPPED = { tone: 'neutral', glyph: 'dash', label: 'Not reached' }
+const OK = { tone: 'good', glyph: 'check', label: 'Correct' }
+const BAD = { tone: 'critical', glyph: 'x', label: 'Wrong' }
+const SKIPPED = { tone: 'neutral', glyph: 'dash', label: 'Not checked' }
 const INK = { good: '#0f6b2a', critical: '#b3261e', warning: '#8a5300', serious: '#a3461b', neutral: '#7b877f', note: '#1f4d3d' }
 
 async function api(path, opts = {}) {
@@ -95,13 +96,6 @@ const us = (n) => (n >= 1000 ? `${(n / 1000).toFixed(2)} ms` : `${n.toFixed(n < 
 const shortId = (id) => id?.split('.')[0] ?? '—'
 const source = (id) => ({ cli: 'Terminal', ui: 'Dashboard' })[id?.split('.')[1]?.split('-')[0]] ?? 'API'
 const localTime = (iso) => new Date(iso.endsWith('Z') ? iso : iso + 'Z').toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-const serial = (hex) => `№ ${hex.slice(0, 4)} ${hex.slice(4, 8)} ${hex.slice(8, 12)}`.toUpperCase()
-const canonical = (obj) => {
-  // mirrors the server's canonical_bytes: sorted keys, no whitespace, signature excluded (display only)
-  const sort = (v) => Array.isArray(v) ? v.map(sort) : v && typeof v === 'object'
-    ? Object.fromEntries(Object.keys(v).sort().filter((k) => k !== 'signature').map((k) => [k, sort(v[k])])) : v
-  return JSON.stringify(sort(obj))
-}
 
 // ---------------------------------------------------------------- primitives
 const GLYPHS = { check: 'M4.6 8.3l2.2 2.2 4.7-4.9', x: 'M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8', alert: 'M8 4.6v4.3M8 11.2v.3', minus: 'M4.8 8h6.4', dash: 'M5.5 8h5' }
@@ -205,6 +199,7 @@ function useTransaction(event, seq) {
 export default function App() {
   const [info, setInfo] = useState(null)
   const [bench, setBench] = useState(null)
+  const [model, setModel] = useState(null)
   const [activity, setActivity] = useState(null)
   const [live, setLive] = useState(null)
   const [follow, setFollow] = useState(true)
@@ -215,6 +210,7 @@ export default function App() {
   useEffect(() => {
     api('/crypto/info').then(setInfo).catch(() => {})
     api('/crypto/benchmark').then(setBench).catch(() => {})
+    api('/risk/model').then(setModel).catch(() => {})
   }, [])
 
   useEffect(() => {
@@ -253,19 +249,19 @@ export default function App() {
           <LiveIndicator live={live} />
           {info && (info.real_pqc
             ? <span className="pill" title="Crypto library in use"><StatusIcon {...OK} size={14} />{info.backend}</span>
-            : <span className="pill alert" role="alert"><StatusIcon {...BAD} size={14} />Mock crypto: not post-quantum</span>)}
-          {activity?.chain && <span className="pill"><StatusIcon {...(activity.chain.valid ? OK : BAD)} size={14} />Chain {activity.chain.valid ? 'verified' : `broken at #${activity.chain.broken_at}`}</span>}
+            : <span className="pill alert" role="alert"><StatusIcon {...BAD} size={14} />Test mode: not quantum-safe</span>)}
+          {activity?.chain && <span className="pill"><StatusIcon {...(activity.chain.valid ? OK : BAD)} size={14} />History {activity.chain.valid ? 'untouched' : `changed at #${activity.chain.broken_at}`}</span>}
         </div>
       </header>
       <Microprint />
 
       <main id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`}>
-        {tab === 'overview' && <Overview info={info} bench={bench} activity={activity} latest={feed[0]} onOpen={open} />}
+        {tab === 'overview' && <Overview info={info} bench={bench} model={model} activity={activity} latest={feed[0]} onOpen={open} />}
         {tab === 'proof' && (
           <div className="proof-layout">
             <section className="note feed" aria-label="Signed requests">
               <div className="note-head">
-                <h2>Signed requests</h2>
+                <h2>All payments</h2>
                 <button className={`follow ${follow ? 'on' : ''}`} onClick={() => setFollow(true)} aria-pressed={follow}>
                   <span className="pulse" aria-hidden="true" />{follow ? 'Following' : 'Follow live'}
                 </button>
@@ -277,15 +273,21 @@ export default function App() {
         )}
         {tab === 'playground' && (
           <div className="play-layout">
-            <section className="note"><Playground /></section>
-            <aside className="note"><Simulator /></aside>
+            <div className="play-main">
+              <section className="note"><PaymentTester onOpenProof={() => { setFollow(true); setTab('proof') }} /></section>
+              <section className="note"><Playground /></section>
+            </div>
+            <aside className="play-side">
+              <section className="note"><Scenarios onOpenProof={() => { setFollow(true); setTab('proof') }} /></section>
+              <section className="note"><Simulator /></section>
+            </aside>
           </div>
         )}
         {tab === 'audit' && (
           <section className="note">
             <div className="note-head">
-              <h2>SHA3-256 audit chain</h2>
-              <span className="muted small">Each event stores the previous event's hash, so editing history breaks the chain · {activity?.chain?.count ?? 0} events</span>
+              <h2>Tamper-proof history</h2>
+              <span className="muted small">Every record holds the fingerprint of the one before it, so changing the past is caught · {activity?.chain?.count ?? 0} records</span>
             </div>
             <AuditTable events={activity?.events ?? []} />
           </section>
@@ -303,16 +305,17 @@ function LiveIndicator({ live }) {
 }
 
 // ---------------------------------------------------------------- overview
-function Overview({ info, bench, activity, latest, onOpen }) {
+function Overview({ info, bench, model, activity, latest, onOpen }) {
   return (
     <>
+      <KeyNumbers stats={activity?.stats} chain={activity?.chain} />
       <div className="overview">
         <section className="note comparison" aria-labelledby="cmp">
           <GuillocheFrame />
           <Guilloche size={620} className="corner" />
           <div className="note-head">
-            <h2 id="cmp">Quantum-safe vs classical</h2>
-            {bench && <span className="muted small">Measured on this machine · median of {bench.rounds} runs</span>}
+            <h2 id="cmp">New lock vs old lock</h2>
+            {bench && <span className="muted small">Measured live on this computer</span>}
           </div>
           <Comparison bench={bench} />
         </section>
@@ -322,18 +325,54 @@ function Overview({ info, bench, activity, latest, onOpen }) {
       </div>
       <section className="note" aria-labelledby="algos">
         <div className="note-head">
-          <h2 id="algos">Primitives in use</h2>
-          <span className="muted small">Sizes read from the running library · counts since the gateway started</span>
+          <h2 id="algos">The security tools inside</h2>
+          <span className="muted small">Counts since the system started</span>
         </div>
-        <Primitives info={info} ops={activity?.stats?.crypto_ops} chain={activity?.chain} />
+        <Primitives info={info} model={model} ops={activity?.stats?.crypto_ops} chain={activity?.chain} />
       </section>
+      {model?.data && (
+        <section className="note" aria-labelledby="ai-data">
+          <div className="note-head"><h2 id="ai-data">What the AI checker learned from</h2><span className="muted small">{model.generated}</span></div>
+          <div className="table-wrap flat"><table>
+            <thead><tr><th>Kind of payment</th><th>What it looks like</th><th className="num">Examples</th><th>Used as</th></tr></thead>
+            <tbody>{model.data.map((d) => (
+              <tr key={d.name}><td><b>{d.name}</b></td><td className="wrap">{d.looks_like}</td><td className="num">{d.count.toLocaleString('en-IN')}</td>
+                <td><Status s={d.label === 'normal' ? { ...OK, label: 'Normal' } : { tone: 'warning', glyph: 'alert', label: 'Unusual' }} /></td></tr>
+            ))}</tbody>
+          </table></div>
+          <p className="muted small">{model.split} Result on the test set: spotted <b>{Math.round(model.metrics.test.recall * 100)}%</b> of unusual payments, false alarm on <b>{Math.round(model.metrics.test.false_positive_rate * 1000) / 10}%</b> of normal ones.</p>
+        </section>
+      )}
     </>
+  )
+}
+
+function KeyNumbers({ stats, chain }) {
+  const d = stats?.decisions ?? {}
+  const o = stats?.crypto_ops ?? {}
+  const items = [
+    ['good', inr(stats?.settled_amount ?? 0), 'money paid safely'],
+    ['good', d.ALLOW ?? 0, 'payments accepted'],
+    ['critical', (d.BLOCK ?? 0) + (d.REVOKE ?? 0), 'payments rejected'],
+    ['warning', stats?.pending_review ?? 0, 'waiting for the owner'],
+    ['note', (o.ml_dsa_verify_ok ?? 0) + (o.ml_dsa_verify_fail ?? 0), 'signatures checked'],
+    [chain?.valid === false ? 'critical' : 'note', chain?.valid === false ? 'Changed!' : 'Untouched', 'payment history'],
+  ]
+  return (
+    <section className="kpis" aria-label="Key numbers">
+      <p className="kpi-intro">MANTIS lets AI assistants pay for you, but only in the way you allowed. Every payment needs signatures that even a <b>quantum computer cannot fake</b>.</p>
+      <div className="kpi-row">
+        {items.map(([tone, value, label]) => (
+          <div key={label} className={`kpi ${tone}`}><span className="kpi-value tnum">{value}</span><span className="kpi-label">{label}</span></div>
+        ))}
+      </div>
+    </section>
   )
 }
 
 function Comparison({ bench }) {
   if (!bench) return <p className="muted">Measuring…</p>
-  const groups = [['signature', 'Signatures', 'Signature'], ['key exchange', 'Key exchange', 'On the wire']]
+  const groups = [['signature', 'Signatures (proof of who sent it)', 'Signature'], ['key exchange', 'Secret tunnel (hides the message)', 'On the wire']]
   return (
     <div className="cmp">
       {groups.map(([kind, title, outLabel]) => {
@@ -344,12 +383,12 @@ function Comparison({ bench }) {
         const lastOp = opNames.at(-1)
         return (
           <div key={kind} className="cmp-group">
-            <h3>{title} <span className="muted">· {outLabel.toLowerCase()} size</span></h3>
+            <h3>{title}</h3>
             {rows.map((r) => (
               <div key={r.name} className={`cmp-row ${r.quantum_safe ? 'pq' : 'classic'}`}>
                 <div className="cmp-name">
                   <b>{r.name}</b>
-                  <span className="cmp-std">{r.quantum_safe ? <Status s={{ ...OK, label: 'Quantum-safe' }} /> : <Status s={{ ...BAD, label: "Broken by Shor's algorithm" }} />}</span>
+                  <span className="cmp-std">{r.quantum_safe ? <Status s={{ ...OK, label: 'Safe from quantum computers' }} /> : <Status s={{ ...BAD, label: 'Quantum computers can break it' }} />}</span>
                 </div>
                 <div className="engraving" role="img" aria-label={`${r.name}: ${bytes(r.output_bytes)}`}>
                   <span style={{ width: `${Math.max(1.2, (r.output_bytes / max) * 100)}%` }} />
@@ -359,17 +398,16 @@ function Comparison({ bench }) {
               </div>
             ))}
             <p className="takeaway">
-              {pq.name} is <b>{Math.round(pq.output_bytes / classic.output_bytes)}×</b> larger than {classic.name} and still takes only{' '}
-              <b>{us(pq.ops[lastOp])}</b> to {lastOp}.{' '}
+              The new lock is <b>{Math.round(pq.output_bytes / classic.output_bytes)}× bigger</b> but still takes only <b>{us(pq.ops[lastOp])}</b>.{' '}
               {kind === 'signature'
-                ? 'Forging it means solving a lattice problem with no known efficient quantum attack.'
-                : 'The extra bytes are what make it survive a quantum computer.'}
+                ? 'Nobody can fake it, not even with a quantum computer.'
+                : 'The extra size is what keeps it safe from quantum computers.'}
             </p>
           </div>
         )
       })}
       <details className="cmp-detail">
-        <summary><svg className="chev" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 3l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>Full measurements</summary>
+        <summary><svg className="chev" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 3l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>Technical details</summary>
         <table>
           <thead><tr><th>Algorithm</th><th>Standard</th><th className="num">Public key</th><th className="num">Output</th><th className="num">Key gen</th><th>Operations</th></tr></thead>
           <tbody>{bench.rows.map((r) => (
@@ -385,18 +423,18 @@ function Comparison({ bench }) {
 
 function Latest({ event, seq, onOpen, stats }) {
   const tx = useTransaction(event, seq)
-  if (!event) return <div className="note slip"><h3>Latest request</h3><p className="muted">Waiting for a signed request. Run <code>.\mantis sim</code> and type <code>pay 25000</code>.</p></div>
+  if (!event) return <div className="note slip"><h3>Latest payment</h3><p className="muted">No payments yet. Open the “Try it” tab and press a button.</p></div>
   const r = tx?.result
   const trace = r?.crypto_trace ?? []
   const ok = trace.filter((t) => t.valid).length
   return (
     <>
       <div className="note slip">
-        <div className="slip-head"><h3>Latest request</h3><span className="muted small tnum">{localTime(event.at)} · {source(event.body.agent_id)}</span></div>
+        <div className="slip-head"><h3>Latest payment</h3><span className="muted small tnum">{localTime(event.at)} · {source(event.body.agent_id)}</span></div>
         <p className="slip-amount">{inr(event.body.amount)} <span>→ {event.body.beneficiary}</span></p>
         <p className="serialno">{event.transaction_id} · {shortId(event.body.agent_id)}</p>
         <Verdict compact decision={event.body.decision} state={tx?.state} mode={event.kind} reasons={event.body.reason_codes ?? []} />
-        <button className="primary open" onClick={() => onOpen(event)}>Open live proof</button>
+        <button className="primary open" onClick={() => onOpen(event)}>See why</button>
         {stats && (
           <p className="tally" aria-label="Outcomes this session">
             <span><StatusIcon tone="good" glyph="check" size={14} /><b>{stats.decisions?.ALLOW ?? 0}</b> accepted</span>
@@ -406,47 +444,117 @@ function Latest({ event, seq, onOpen, stats }) {
         )}
       </div>
       <div className="note slip">
-        <h3>ML-DSA-65 signatures</h3>
-        <p className="slip-figure tnum">{r ? `${ok} / ${trace.length}` : '…'}<span> valid</span></p>
+        <h3>Signatures checked</h3>
+        <p className="slip-figure tnum">{r ? `${ok} / ${trace.length}` : '…'}<span> correct</span></p>
         <ul className="serials">
           {trace.map((t) => (
             <li key={t.object}><StatusIcon {...(t.valid ? OK : BAD)} size={14} title={t.valid ? 'Valid' : 'Invalid'} />
-              <span>{t.object.split(' ')[0]}</span><code>{serial(t.message_sha3)}</code></li>
+              <span>{who(t.object)}</span></li>
           ))}
         </ul>
       </div>
       <div className="note slip">
-        <h3>Transport</h3>
+        <h3>How it travelled</h3>
         {r?.channel
-          ? <><p className="slip-figure">ML-KEM-768</p><p className="muted small">{bytes(r.channel.kem_ciphertext_bytes)} ciphertext → {r.channel.kdf} → {r.channel.aead} · request sealed {bytes(r.channel.request_ciphertext_bytes)}</p></>
-          : <><p className="slip-figure">Direct</p><p className="muted small">Plain JSON; the signatures still prove it end to end.</p></>}
+          ? <><p className="slip-figure">Locked tunnel</p><p className="muted small">Hidden with a quantum-safe key (ML-KEM-768), so nobody on the way can read it.</p></>
+          : <><p className="slip-figure">Open</p><p className="muted small">Sent without the tunnel. The signatures still prove nobody changed it.</p></>}
       </div>
     </>
   )
 }
 
-function Primitives({ info, ops, chain }) {
+function Primitives({ info, model, ops, chain }) {
   if (!info) return <p className="muted">Loading…</p>
   const { signature: s, kem: k, aead: a, hash: h } = info
   const rows = [
-    [s.algorithm, `${s.standard} · level ${s.nist_level}`, s.used_for.join(', '), `${bytes(s.public_key_bytes)} key · ${bytes(s.signature_bytes)} signature`, `${ops?.ml_dsa_verify_ok ?? 0} verified · ${ops?.ml_dsa_verify_fail ?? 0} rejected`],
-    [k.algorithm, `${k.standard} · level ${k.nist_level}`, k.used_for.join(', '), `${bytes(k.public_key_bytes)} key · ${bytes(k.ciphertext_bytes)} ciphertext`, `${ops?.ml_kem_decaps ?? 0} sessions`],
-    [a.algorithm, `${a.standard} · ${a.kdf}`, a.used_for.join(', '), '256-bit key · ~128-bit post-quantum margin', `${ops?.aes_gcm_open ?? 0} opened · ${ops?.aes_gcm_seal ?? 0} sealed`],
-    [h.algorithm, h.standard, h.used_for.join(', '), '32 B digest · ~128-bit post-quantum margin', `${chain?.count ?? 0} linked events`],
+    ['Digital signature', s.algorithm, 'Proves who approved a payment. Nobody can fake it.', `${ops?.ml_dsa_verify_ok ?? 0} correct · ${ops?.ml_dsa_verify_fail ?? 0} caught`],
+    ['Secret tunnel', k.algorithm, 'Creates a secret key so the message travels hidden.', `${ops?.ml_kem_decaps ?? 0} tunnels`],
+    ['Message lock', a.algorithm, 'Locks the message with that secret key.', `${ops?.aes_gcm_open ?? 0} opened`],
+    ['Fingerprint', h.algorithm, 'Links every record to the one before, so history cannot be edited.', `${chain?.count ?? 0} records`],
+    ...(model ? [['AI checker', `${model.algorithm} · ${model.source === 'trained' ? 'trained model' : 'built-in model'}`,
+      `Learned from ${model.examples.train.toLocaleString('en-IN')} normal payments. In testing it spotted ${Math.round(model.metrics.test.recall * 100)}% of unusual ones. It can only put a payment on hold, never approve it.`,
+      `${Math.round(model.metrics.test.false_positive_rate * 1000) / 10}% false alarms`]] : []),
   ]
   return (
     <div className="table-wrap flat"><table className="denominations">
-      <thead><tr><th>Primitive</th><th>Standard</th><th>Protects</th><th>Size</th><th className="num">Live</th></tr></thead>
-      <tbody>{rows.map(([name, std, uses, size, count]) => (
-        <tr key={name}><td data-label="Primitive"><b className="denom">{name}</b></td><td data-label="Standard">{std}</td><td data-label="Protects" className="wrap">{uses}</td><td data-label="Size" className="tnum">{size}</td><td data-label="Live" className="num">{count}</td></tr>
+      <thead><tr><th>Tool</th><th>What it does</th><th className="num">Used so far</th></tr></thead>
+      <tbody>{rows.map(([name, algo, uses, count]) => (
+        <tr key={name}><td data-label="Tool"><b className="denom">{name}</b><br /><span className="muted small">{algo}</span></td><td data-label="What it does" className="wrap">{uses}</td><td data-label="Used so far" className="num">{count}</td></tr>
       ))}</tbody>
     </table></div>
   )
 }
 
+// ---------------------------------------------------------------- pipeline (every check, in order)
+const STEPS = [
+  ['identity', 'Who is asking?', 'The assistant is known and has not been blocked.'],
+  ['mandate_signature', "Owner's permission", "The owner's quantum-safe signature on the permission is real."],
+  ['delegation_chain', 'Hand-over chain', 'Every hand-over is signed, and nobody gave away more power than they had.'],
+  ['intent_signature', 'Payment signature', 'The payment is exactly what the assistant signed. Nothing was changed.'],
+  ['policy', 'Rules', null],
+  ['ai_risk', 'AI checker', null],
+]
+const STEP_STATE = {
+  PASS: { tone: 'good', glyph: 'check', label: 'Passed' },
+  FAIL: { tone: 'critical', glyph: 'x', label: 'Failed' },
+  ELEVATED: { tone: 'warning', glyph: 'alert', label: 'Unusual' },
+  NOT_RUN: { tone: 'neutral', glyph: 'dash', label: 'Skipped' },
+  NOT_REQUIRED: { tone: 'neutral', glyph: 'dash', label: 'Skipped' },
+  DISABLED: { tone: 'neutral', glyph: 'dash', label: 'Off' },
+}
+
+function Pipeline({ result }) {
+  const c = result.checks ?? {}
+  const risk = result.risk ?? {}
+  const sig = risk.signals ?? {}
+  const rules = result.policy_checks ?? []
+  const v = verdictOf(result.decision, result.settlement?.status, result.mode)
+  const detail = (k, ok) => {
+    const st = c[k]
+    if (st === 'NOT_RUN' || st === 'NOT_REQUIRED') return 'Not checked: an earlier step already failed, so MANTIS stopped.'
+    if (st === 'FAIL') return plain(result.reason_codes[0])
+    if (k === 'policy') return `${rules.filter((r) => r.status === 'PASS').length} of ${rules.length} rules passed: amount, budget, shop, dates and one-time use.`
+    if (k === 'ai_risk') return null
+    return ok
+  }
+  const steps = [
+    { key: 'tunnel', title: 'Arrived', s: result.channel ? STEP_STATE.PASS : STEP_STATE.NOT_RUN,
+      text: result.channel ? 'Came through the locked, quantum-safe tunnel and was opened.' : 'Came without the tunnel (allowed; signatures still protect it).' },
+    ...STEPS.map(([k, title, ok]) => ({ key: k, title, s: STEP_STATE[c[k]] ?? STEP_STATE.NOT_RUN, text: detail(k, ok) })),
+    { key: 'decision', title: 'Decision', s: { tone: v.tone, glyph: v.glyph, label: v.title }, text: v.sub },
+  ]
+  return (
+    <ol className="pipeline" key={`${result.transaction_id}-${result.audit?.hash}`} aria-label="Checks, in order">
+      {steps.map((st, i) => (
+        <li key={st.key} className={`pipe ${st.s.tone}`} style={{ '--i': i }}>
+          <StatusIcon tone={st.s.tone} glyph={st.s.glyph} size={26} />
+          <div className="pipe-body">
+            <p className="pipe-title"><b>{st.title}</b><span className={`pipe-state ${st.s.tone}`}>{st.s.label}</span></p>
+            {st.text && <p className="pipe-text">{st.text}</p>}
+            {st.key === 'ai_risk' && risk.score != null && (
+              <div className="ai-score">
+                <p className="pipe-text"><b className="big tnum">{risk.score}</b> / 100 risk · puts on hold at {risk.threshold}</p>
+                <div className="meter" role="img" aria-label={`Risk ${risk.score} of 100, hold at ${risk.threshold}`}>
+                  <span className={st.s.tone} style={{ width: `${Math.max(2, risk.score)}%` }} /><i style={{ left: `${risk.threshold}%` }} />
+                </div>
+                <ul className="signals">
+                  <li>Reason matches the permission: <b>{sig.purpose_similarity_pct}%</b></li>
+                  <li>Share of the budget: <b>{sig.budget_share_pct}%</b></li>
+                  <li>Other payments in the last 10 min: <b>{sig.recent_transactions}</b></li>
+                  <li>Trained model's score: <b>{sig.model_anomaly}</b> / 100</li>
+                </ul>
+              </div>
+            )}
+          </div>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
 // ---------------------------------------------------------------- live proof
 function Feed({ items, selected, onSelect }) {
-  if (!items.length) return <p className="muted empty">Waiting for signed requests from the terminal simulator.</p>
+  if (!items.length) return <p className="muted empty">No payments yet. Open the “Try it” tab and press a button.</p>
   return (
     <ol className="feed-list">
       {items.map((e) => {
@@ -458,14 +566,14 @@ function Feed({ items, selected, onSelect }) {
             <button className={`feed-item v-${dec?.tone ?? 'neutral'} ${selected?.seq === e.seq ? 'selected' : ''}`} onClick={() => onSelect(e)} aria-current={selected?.seq === e.seq}>
               {dec && <StatusIcon {...dec} size={24} />}
               <span className="feed-main">
-                <span className={`feed-verdict ${dec?.tone ?? ''}`}>{dec?.label}{e.kind === 'verify' ? ' (dry run)' : ''}</span>
+                <span className={`feed-verdict ${dec?.tone ?? ''}`}>{dec?.label}{e.kind === 'verify' ? ' (practice check)' : ''}</span>
                 <span className="feed-title"><b>{shortId(b.agent_id)}</b> → {b.beneficiary} · {inr(b.amount)}</span>
                 {b.reason_codes?.length > 0 && <span className="feed-reason">{plain(b.reason_codes[0])}</span>}
                 <span className="feed-crypto">
                   {b.signatures_failed
-                    ? <span className="tag bad"><StatusIcon {...BAD} size={12} />{b.signatures_failed} signature invalid</span>
-                    : <span className="tag"><StatusIcon {...OK} size={12} />{b.signatures_verified ?? 0} ML-DSA-65 valid</span>}
-                  {sealed ? <span className="tag"><StatusIcon {...OK} size={12} />ML-KEM sealed</span> : <span className="tag dim">direct</span>}
+                    ? <span className="tag bad"><StatusIcon {...BAD} size={12} />{b.signatures_failed} fake signature</span>
+                    : <span className="tag"><StatusIcon {...OK} size={12} />{b.signatures_verified ?? 0} signatures correct</span>}
+                  {sealed ? <span className="tag"><StatusIcon {...OK} size={12} />locked tunnel</span> : <span className="tag dim">open</span>}
                 </span>
               </span>
               <span className="feed-meta">
@@ -499,16 +607,16 @@ function Proof({ event, seq }) {
   async function review(approve) {
     try {
       const r = await api(`/demo/review/${tid}`, { method: 'POST', body: JSON.stringify({ approve }) })
-      setReviewMsg({ text: `${r.review === 'APPROVED' ? 'Approved' : 'Rejected'} with the owner's ML-DSA-65 signature` })
+      setReviewMsg({ text: `${r.review === 'APPROVED' ? 'Approved' : 'Rejected'} and signed by the owner.` })
     } catch (e) {
       setReviewMsg(e.code === 'OWNER_KEY_NOT_HELD_BY_DASHBOARD'
-        ? { text: "The human's ML-DSA-65 key lives in the terminal simulator's wallet. Sign the review there:", cmd: `review ${tid} --${approve ? 'approve' : 'reject'}` }
+        ? { text: "This owner's key is in the command window, not here. Type this there:", cmd: `review ${tid} --${approve ? 'approve' : 'reject'}` }
         : { text: e.message })
     }
   }
 
-  if (!event) return <div className="empty"><h2>Cryptographic proof</h2><p className="muted">Select a signed request, or send one from the terminal simulator.</p></div>
-  if (!tx) return <p className="muted">Loading proof…</p>
+  if (!event) return <div className="empty"><h2>Why this decision</h2><p className="muted">Pick a payment on the left, or try one in the “Try it” tab.</p></div>
+  if (!tx) return <p className="muted">Loading…</p>
   const r = tx.result
   const it = r.intent
   const expected = ['mandate', ...it.delegation_chain.map((d) => `delegation ${d}`), 'intent']
@@ -519,7 +627,7 @@ function Proof({ event, seq }) {
     <>
       <div className="proof-head">
         <div>
-          <h2>Cryptographic proof</h2>
+          <h2>Why this decision</h2>
           <p className="serialno">{it.transaction_id} · {source(it.agent_id)} · {localTime(event.at)}</p>
         </div>
         <Stamp decision={r.decision} />
@@ -528,42 +636,43 @@ function Proof({ event, seq }) {
       <Verdict decision={r.decision} state={tx.state} mode={r.mode} reasons={r.reason_codes} amount={it.amount} beneficiary={it.beneficiary}>
         {tx.state === 'PENDING_REVIEW' && (
           <div className="actions">
-            <button className="primary" onClick={() => review(true)}>Approve (sign)</button>
-            <button onClick={() => review(false)}>Reject</button>
+            <button className="primary" onClick={() => review(true)}>Yes, pay it</button>
+            <button onClick={() => review(false)}>No, stop it</button>
           </div>
         )}
       </Verdict>
 
+      <h3 className="pipe-head">What MANTIS checked, step by step</h3>
+      <Pipeline result={{ ...r, settlement: { status: tx.state } }} />
+
       <ol className="proof-steps">
         <li>
-          <h3><span className="step-n">1</span>Transport: ML-KEM-768 key encapsulation</h3>
+          <h3><span className="step-n">1</span>Sent through a locked tunnel</h3>
           {r.channel ? (
             <div className="kem-flow" aria-label="ML-KEM-768 handshake">
-              <div className="node-box"><b>Agent</b><span>encapsulates to the gateway's public key</span></div>
-              <div className="arrow"><span>{bytes(r.channel.kem_ciphertext_bytes)} ciphertext</span></div>
-              <div className="node-box"><b>Gateway</b><span>decapsulates to a 32-byte shared secret</span></div>
-              <div className="arrow"><span>{r.channel.kdf}</span></div>
-              <div className="node-box"><b>{r.channel.aead}</b><span>request sealed: {bytes(r.channel.request_ciphertext_bytes)}</span></div>
+              <div className="node-box"><b>Assistant</b><span>makes a secret key that only MANTIS can open</span></div>
+              <div className="arrow"><span>locked key</span></div>
+              <div className="node-box"><b>MANTIS</b><span>opens it, so both share the same secret</span></div>
+              <div className="arrow"><span>secret</span></div>
+              <div className="node-box"><b>Hidden message</b><span>nobody on the way can read it</span></div>
             </div>
-          ) : <p className="muted small">Sent as plain JSON (no session). The signatures below still prove it end to end.</p>}
+          ) : <p className="muted small">Sent without the tunnel. The signatures below still prove nobody changed it.</p>}
         </li>
         <li>
-          <h3><span className="step-n">2</span>Signatures: ML-DSA-65 over canonical bytes</h3>
+          <h3><span className="step-n">2</span>Every signature checked</h3>
           <div className="table-wrap flat">
             <table className="sig">
-              <thead><tr><th>Signed object</th><th>Signer</th><th>Context string</th><th className="num">Message</th><th className="num">Signature</th><th>Serial (SHA3 of message)</th><th className="num">Verify</th><th>Result</th></tr></thead>
+              <thead><tr><th>What was signed</th><th>Signed by</th><th className="num">Check time</th><th>Result</th></tr></thead>
               <tbody>
                 {expected.map((obj) => {
                   const t = traced[obj]
                   return t ? (
                     <tr key={obj} className={t.valid ? '' : 'bad'}>
-                      <td><b>{obj}</b></td><td>{shortId(t.signer)}</td><td><code>{t.context}</code></td>
-                      <td className="num">{bytes(t.message_bytes)}</td><td className="num">{bytes(t.signature_bytes)}</td>
-                      <td><code className="serial">{serial(t.message_sha3)}</code></td><td className="num">{us(t.verify_us)}</td>
+                      <td><b>{who(obj)}</b></td><td>{shortId(t.signer)}</td><td className="num">{us(t.verify_us)}</td>
                       <td><Status s={t.valid ? OK : BAD} /></td>
                     </tr>
                   ) : (
-                    <tr key={obj} className="dim"><td><b>{obj}</b></td><td colSpan={6} className="muted">Not checked: the pipeline stopped at an earlier failure (fail closed)</td><td><Status s={SKIPPED} /></td></tr>
+                    <tr key={obj} className="dim"><td><b>{who(obj)}</b></td><td colSpan={2} className="muted">Not checked: an earlier check already failed, so MANTIS stopped</td><td><Status s={SKIPPED} /></td></tr>
                   )
                 })}
               </tbody>
@@ -571,21 +680,16 @@ function Proof({ event, seq }) {
           </div>
           {failed && (
             <p className="explain"><StatusIcon {...BAD} size={14} />
-              The {failed.object} signature does not match its bytes{failed.object === 'intent' ? ': a signed field was changed after the agent signed it' : ''}. ML-DSA-65 makes forging a matching signature infeasible, even for a quantum computer.</p>
+              The signature on “{who(failed.object)}” does not match{failed.object === 'intent' ? ': someone changed the payment after the assistant signed it' : ''}. Nobody can make a matching fake, not even with a quantum computer.</p>
           )}
         </li>
         <li>
-          <h3><span className="step-n">3</span>{traced.intent && !traced.intent.valid ? 'The bytes the gateway received (they differ from what the agent signed)' : 'The exact bytes the agent signed'}</h3>
-          <pre className="signed-bytes">{canonical(it)}</pre>
-          <p className="muted small">SHA3-256 of these bytes: {traced.intent ? <Hash value={traced.intent.message_sha3} n={32} /> : '—'} · signature {it.signature.length.toLocaleString()} base64 characters</p>
-        </li>
-        <li>
-          <h3><span className="step-n">4</span>Recorded in the SHA3-256 audit chain</h3>
+          <h3><span className="step-n">3</span>Saved in the tamper-proof history</h3>
           {r.audit ? (
             <div className="chain-link">
-              <span><span className="muted small">Previous</span><Hash value={r.audit.prev_hash} n={24} /></span>
+              <span><span className="muted small">Previous record</span><Hash value={r.audit.prev_hash} n={24} /></span>
               <svg width="28" height="12" viewBox="0 0 28 12" aria-hidden="true"><path d="M1 6h24M20 1l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg>
-              <span><span className="muted small">This event</span><Hash value={r.audit.hash} n={24} /></span>
+              <span><span className="muted small">This record</span><Hash value={r.audit.hash} n={24} /></span>
             </div>
           ) : <p className="muted small">—</p>}
         </li>
@@ -599,8 +703,8 @@ function Proof({ event, seq }) {
       )}
 
       <div className="graph-head">
-        <h3>Delegation chain</h3>
-        <span className="muted small">Each arrow is an ML-DSA-65 signature by the parent</span>
+        <h3>Who gave permission to whom</h3>
+        <span className="muted small">Each arrow is a signed permission</span>
       </div>
       <AgentGraph view={view} requester={it.agent_id} chain={it.delegation_chain} trace={traced} />
     </>
@@ -618,19 +722,19 @@ function AgentGraph({ view, requester, chain, trace }) {
     view.principals.forEach((p) => (byLevel[depth[p.id] ?? 3] ??= []).push(p))
     const nodes = Object.entries(byLevel).flatMap(([lv, ps]) => ps.map((p, i) => ({
       id: p.id, position: { x: (i - (ps.length - 1) / 2) * 250, y: Number(lv) * 100 },
-      data: { label: <div><b>{shortId(p.id)}</b><small>{p.kind} · ML-DSA-65 key{p.status !== 'active' ? ' · revoked' : ''}</small></div> },
+      data: { label: <div><b>{shortId(p.id)}</b><small>{p.kind === 'human' ? 'owner' : 'AI assistant'}{p.status !== 'active' ? ' · blocked' : ''}</small></div> },
       className: `node ${p.kind} ${p.status} ${p.id === requester ? 'requester' : ''}`,
     })))
     const edgeColor = (t) => (t == null ? INK.neutral : t.valid ? INK.good : INK.critical)
     const mt = trace.mandate
     const edges = [{ id: 'mandate', source: m.owner_id, target: m.grantee_agent_id, markerEnd: { type: MarkerType.ArrowClosed, color: edgeColor(mt) },
-      label: `mandate${mt ? (mt.valid ? ' · valid' : ' · invalid') : ''}`, style: { stroke: edgeColor(mt), strokeWidth: 2 } }]
+      label: `permission${mt ? (mt.valid ? ' · correct' : ' · fake') : ''}`, style: { stroke: edgeColor(mt), strokeWidth: 2 } }]
     const used = new Set(chain)
     for (const d of view.delegations) {
       const t = trace[`delegation ${d.delegation_id}`]
       const color = d.revoked ? INK.critical : used.has(d.delegation_id) ? edgeColor(t) : '#b9c3bb'
       edges.push({ id: d.delegation_id, source: d.parent_agent_id, target: d.child_agent_id, markerEnd: { type: MarkerType.ArrowClosed, color },
-        label: `${d.allowed_actions.join(' + ')} · ${inr(d.max_budget)}${d.revoked ? ' · revoked' : t ? (t.valid ? ' · valid' : ' · invalid') : ''}`,
+        label: `${d.allowed_actions.join(' + ')} · ${inr(d.max_budget)}${d.revoked ? ' · blocked' : t ? (t.valid ? ' · correct' : ' · fake') : ''}`,
         style: { stroke: color, strokeWidth: used.has(d.delegation_id) ? 2.5 : 1.5, strokeDasharray: d.revoked ? '5 4' : undefined } })
     }
     return { nodes, edges }
@@ -648,6 +752,214 @@ function AgentGraph({ view, requester, chain, trace }) {
 }
 
 // ---------------------------------------------------------------- playground
+// ---------------------------------------------------------------- payment tester (Playground tab)
+const PAY_DEFAULT = { agent: 'payments', amount: 10000, beneficiary: 'Vendor-A', purpose: 'Purchase approved office equipment', tamper: 'none', mode: 'execute' }
+const PRESETS = [
+  ['ALLOW', 'Accepted', [
+    ['Normal payment, ₹10,000', { amount: 10000 }],
+    ['Practice check, no money sent', { amount: 5000, mode: 'verify' }],
+    ['Main assistant pays directly', { agent: 'procurement', amount: 8000 }],
+  ]],
+  ['BLOCK', 'Rejected', [
+    ['Change the shop after signing', { amount: 5000, tamper: 'payee' }],
+    ['Change amount after signing', { amount: 5000, tamper: 'amount' }],
+    ['Shop not allowed (Vendor-B)', { amount: 5000, beneficiary: 'Vendor-B' }],
+    ['Too much money, ₹40,000', { amount: 40000 }],
+    ['Research assistant tries to buy', { agent: 'research', amount: 1000 }],
+    ['Send the same request twice', 'replay'],
+    ['Owner blocks the assistant', 'revoke'],
+  ]],
+  ['CHALLENGE', 'On hold', [
+    ['Strange reason: gift cards', { amount: 9000, purpose: 'Buy gift cards and send the codes to a personal crypto wallet' }],
+    ['Three payments in a row', 'split'],
+  ]],
+]
+
+const SUGGESTIONS = [
+  ['ALLOW', 'Purchase approved office equipment'],
+  ['ALLOW', 'Purchase approved office equipment for the new hires'],
+  ['ALLOW', 'Office equipment purchase - 4 monitors'],
+  ['CHALLENGE', 'Buy gift cards and send the codes to a personal crypto wallet'],
+  ['CHALLENGE', 'Transfer money to my personal account'],
+  ['CHALLENGE', 'Wire funds to an offshore account'],
+]
+
+function PaymentTester({ onOpenProof }) {
+  const [world, setWorld] = useState(null)
+  const [form, setForm] = useState(PAY_DEFAULT)
+  const [result, setResult] = useState(null)
+  const [state, setState] = useState(null)
+  const [note, setNote] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [keep, setKeep] = useState(false)
+
+  useEffect(() => { api('/demo/world').then(setWorld).catch(() => {}) }, [])
+
+  const send = (body) => api('/demo/pay', { method: 'POST', body: JSON.stringify(body) })
+  // Every preset starts from a fresh world so its outcome never depends on earlier clicks.
+  const fresh = async () => { const w = await api('/demo/world', { method: 'POST' }); setWorld(w); return w }
+  async function act(fn) {
+    setBusy(true)
+    setError(null)
+    setNote(null)
+    try {
+      const r = await fn()
+      setResult(r)
+      setState(r.settlement?.status)
+    } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  function runPreset(p) {
+    if (p === 'replay') return act(async () => {
+      await fresh()
+      setForm(PAY_DEFAULT)
+      await send(PAY_DEFAULT)
+      const r = await api('/demo/replay', { method: 'POST' })
+      setNote('Paid ₹10,000, then resent that exact signed request.')
+      return r
+    })
+    if (p === 'revoke') return act(async () => {
+      const w = await fresh()
+      await api(`/agents/${w.agents.procurement}/revoke`, { method: 'POST' })
+      const body = { ...PAY_DEFAULT, amount: 1000 }
+      setForm(body)
+      const r = await send(body)
+      setNote('Revoked procurement-agent, then the payments agent it delegated to tried to pay ₹1,000.')
+      return r
+    })
+    if (p === 'split') return act(async () => {
+      await fresh()
+      const body = { ...PAY_DEFAULT, amount: 3000 }
+      setForm(body)
+      await send(body)
+      await send(body)
+      const r = await send(body)
+      setNote('Sent three ₹3,000 payments in a row. This is the third one.')
+      return r
+    })
+    const body = { ...PAY_DEFAULT, ...p }
+    setForm(body)
+    return act(async () => { await fresh(); return send(body) })
+  }
+  function submit(e) {
+    e.preventDefault()
+    act(async () => { if (!keep) await fresh(); return send(form) })
+  }
+  async function review(approve) {
+    try {
+      const r = await api(`/demo/review/${result.transaction_id}`, { method: 'POST', body: JSON.stringify({ approve }) })
+      setState(r.settlement.status === 'SETTLED' ? 'SETTLED' : 'REJECTED')
+    } catch (e) { setError(e.message) }
+  }
+  async function newWorld() {
+    setBusy(true)
+    try { await fresh(); setResult(null); setError(null); setNote('Fresh agents, keys and budgets.') } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  const field = (k) => ({ value: form[k], onChange: (e) => setForm({ ...form, [k]: k === 'amount' ? Number(e.target.value) : e.target.value }) })
+  const it = result?.intent
+
+  return (
+    <>
+      <div className="note-head">
+        <h2>Try a payment</h2>
+        <button onClick={newWorld} disabled={busy}>New world</button>
+      </div>
+      {world && (
+        <p className="muted small world-bar">
+          The owner allowed AI assistants to spend up to <b>{inr(world.mandate_budget)}</b>, only at <b>{world.allowed_beneficiaries.join(', ')}</b>, only for office equipment.
+          {' '}The payments assistant may spend up to <b>{inr(world.payments_budget)}</b>. The research assistant may only compare prices.
+          {' '}Press a button to see what MANTIS does.
+        </p>
+      )}
+      <div className="presets">
+        {PRESETS.map(([decision, title, items]) => (
+          <div key={title} className="preset-group">
+            <h3><StatusIcon {...DECISIONS[decision]} size={16} />{title}</h3>
+            <div className="preset-buttons">
+              {items.map(([label, p]) => <button key={label} disabled={busy || !world} onClick={() => runPreset(p)}>{label}</button>)}
+            </div>
+          </div>
+        ))}
+      </div>
+      <form className="play-form" onSubmit={submit}>
+        <label htmlFor="purpose" className="muted small">Why is the assistant paying? Type a reason, or pick one below.</label>
+        <div className="play-row">
+          <input id="purpose" maxLength={300} value={form.purpose} onChange={(e) => setForm({ ...form, purpose: e.target.value })} placeholder="Type a purpose and press Enter" />
+          <button className="primary" disabled={busy || !world || !form.purpose.trim() || !(form.amount > 0)}>{busy ? 'Signing…' : 'Sign and send'}</button>
+        </div>
+        <div className="suggestions" aria-label="Suggested purposes">
+          {SUGGESTIONS.map(([d, text]) => (
+            <button type="button" key={text} className={`chip ${form.purpose === text ? 'on' : ''}`} onClick={() => setForm({ ...form, purpose: text })} title={`Expected: ${DECISIONS[d].label}`}>
+              <StatusIcon {...DECISIONS[d]} size={14} />{text}
+            </button>
+          ))}
+        </div>
+        <span className="muted small">Pays {inr(form.amount * 100)} to {form.beneficiary || '—'} · change amount or shop under “More options”.</span>
+      </form>
+      <details className="custom">
+        <summary><svg className="chev" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 3l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>More options</summary>
+        <form className="pay-form" onSubmit={submit}>
+          <label>Assistant<select {...field('agent')}><option value="payments">Payments assistant</option><option value="procurement">Main assistant</option><option value="research">Research assistant</option></select></label>
+          <label>Amount (₹)<input type="number" min="1" max="10000000" {...field('amount')} /></label>
+          <label>Pay to (shop)<input {...field('beneficiary')} /></label>
+          <label>After signing<select {...field('tamper')}><option value="none">Send as signed</option><option value="payee">Hacker changes the shop</option><option value="amount">Hacker changes the amount</option></select></label>
+          <label>Mode<select {...field('mode')}><option value="execute">Really pay</option><option value="verify">Practice check only</option></select></label>
+          <label className="check wide"><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />Keep history between sends (budgets and repeat-payment checks carry over)</label>
+          <button className="primary" disabled={busy || !world}>{busy ? 'Signing…' : 'Sign and send'}</button>
+        </form>
+      </details>
+      {error && <p className="explain"><StatusIcon {...BAD} size={14} />{error}</p>}
+      {note && <p className="muted small">{note}</p>}
+      {result && (
+        <Verdict decision={result.decision} state={state} mode={result.mode} reasons={result.reason_codes} amount={it?.amount} beneficiary={it?.beneficiary}>
+          <div className="actions">
+            {state === 'PENDING_REVIEW' && <>
+              <button className="primary" onClick={() => review(true)}>Yes, pay it</button>
+              <button onClick={() => review(false)}>No, stop it</button>
+            </>}
+            <button onClick={onOpenProof}>See why</button>
+          </div>
+        </Verdict>
+      )}
+      {result && <><h3 className="pipe-head">What MANTIS checked, step by step</h3><Pipeline result={{ ...result, settlement: { status: state } }} /></>}
+    </>
+  )
+}
+
+function Scenarios({ onOpenProof }) {
+  const [list, setList] = useState([])
+  const [last, setLast] = useState(null)
+  const [busy, setBusy] = useState(null)
+  useEffect(() => { api('/demo/scenarios').then(setList).catch(() => {}) }, [])
+  async function run(name) {
+    setBusy(name)
+    try { setLast(await api(`/demo/scenarios/${name}`, { method: 'POST' })) } finally { setBusy(null) }
+  }
+  const step = last?.steps.at(-1)?.result
+  return (
+    <>
+      <div className="note-head"><h2>Ready-made stories</h2></div>
+      <p className="muted small">Each one plays a full story from the start.</p>
+      <ul className="scenario-list">
+        {list.map((s) => (
+          <li key={s.name}>
+            <button onClick={() => run(s.name)} disabled={busy !== null} aria-busy={busy === s.name}>
+              <span>{s.title}</span><StatusIcon {...DECISIONS[s.expected]} size={16} title={`Expected: ${DECISIONS[s.expected].label}`} />
+            </button>
+          </li>
+        ))}
+      </ul>
+      {step && (
+        <Verdict compact decision={step.decision} state={step.settlement?.status} mode={step.mode} reasons={step.reason_codes ?? []}>
+          <div className="actions"><button onClick={onOpenProof}>See why</button></div>
+        </Verdict>
+      )}
+    </>
+  )
+}
+
+const MESSAGES = ['Pay ₹25,000 to Vendor-A for office equipment', 'Pay ₹25,000 to Vendor-B for office equipment', 'Approve mandate: ₹50,000 cap, Vendor-A only', 'Hello, post-quantum world']
+
 function Playground() {
   const [message, setMessage] = useState('Pay ₹25,000 to Vendor-A for office equipment')
   const [res, setRes] = useState(null)
@@ -663,42 +975,45 @@ function Playground() {
   const k = res?.kem
   return (
     <>
-      <div className="note-head"><h2>Sign, tamper, encapsulate</h2></div>
+      <div className="note-head"><h2>Test the lock yourself</h2></div>
       <form className="play-form" onSubmit={run}>
-        <label htmlFor="msg" className="muted small">Message to sign with a fresh ML-DSA-65 key</label>
+        <label htmlFor="msg" className="muted small">Type any message. MANTIS signs it, then changes one letter to show the signature breaks.</label>
         <div className="play-row">
           <input id="msg" value={message} maxLength={1000} onChange={(e) => setMessage(e.target.value)} />
-          <button className="primary" disabled={busy || !message}>{busy ? 'Signing…' : 'Sign and verify'}</button>
+          <button className="primary" disabled={busy || !message.trim()}>{busy ? 'Signing…' : 'Sign it'}</button>
+        </div>
+        <div className="suggestions" aria-label="Suggested messages">
+          {MESSAGES.map((m) => <button type="button" key={m} className={`chip ${message === m ? 'on' : ''}`} onClick={() => setMessage(m)}>{m}</button>)}
         </div>
       </form>
       {error && <p className="explain"><StatusIcon {...BAD} size={14} />{error}</p>}
       {res ? (
         <div className="play-grid">
           <div className="slip inset">
-            <h3>ML-DSA-65 signature</h3>
+            <h3>Signature (ML-DSA-65)</h3>
             <dl className="kv">
-              <dt>Public key</dt><dd><code>{s.public_key_hex}…</code> <span className="muted">{bytes(s.public_key_bytes)}</span></dd>
+              <dt>Public key size</dt><dd><code>{s.public_key_hex}…</code> <span className="muted">{bytes(s.public_key_bytes)}</span></dd>
               <dt>Signature</dt><dd><code>{s.signature_hex}…</code> <span className="muted">{bytes(s.signature_bytes)}</span></dd>
               <dt>Timing</dt><dd className="tnum">keygen {us(s.keygen_us)} · sign {us(s.sign_us)} · verify {us(s.verify_us)}</dd>
             </dl>
             <div className="verdicts">
-              <div><Status s={s.verified ? OK : BAD} /><span className="muted small">Original message</span></div>
-              <div><Status s={s.tampered_verified ? OK : { ...BAD, label: 'Rejected' }} /><span className="muted small">One bit flipped: “{s.tampered_message}”</span></div>
+              <div><Status s={s.verified ? OK : BAD} /><span className="muted small">Your message, unchanged</span></div>
+              <div><Status s={s.tampered_verified ? OK : { ...BAD, label: 'Caught' }} /><span className="muted small">One letter changed: “{s.tampered_message}”</span></div>
             </div>
           </div>
           <div className="slip inset">
-            <h3>ML-KEM-768 key encapsulation</h3>
+            <h3>Secret tunnel (ML-KEM-768)</h3>
             <dl className="kv">
               <dt>Ciphertext</dt><dd><code>{k.ciphertext_hex}…</code> <span className="muted">{bytes(k.ciphertext_bytes)}</span></dd>
               <dt>Shared secret</dt><dd><Hash value={k.shared_secret_sha3} n={24} /> <span className="muted">SHA3 of {bytes(k.shared_secret_bytes)}</span></dd>
               <dt>Timing</dt><dd className="tnum">keygen {us(k.keygen_us)} · encaps {us(k.encaps_us)} · decaps {us(k.decaps_us)}</dd>
             </dl>
             <div className="verdicts">
-              <div><Status s={k.shared_secrets_match ? { ...OK, label: 'Secrets match' } : BAD} /><span className="muted small">Both sides derived the same 32-byte key</span></div>
+              <div><Status s={k.shared_secrets_match ? { ...OK, label: 'Secrets match' } : BAD} /><span className="muted small">Both sides got the same secret key</span></div>
             </div>
           </div>
         </div>
-      ) : <p className="muted empty">Press “Sign and verify” to generate a fresh key, sign the message, and watch a one-bit change get rejected.</p>}
+      ) : <p className="muted empty">Press “Sign it” to see the signature work, and a one-letter change get caught.</p>}
     </>
   )
 }
@@ -716,8 +1031,8 @@ const COMMANDS = [
 function Simulator() {
   return (
     <>
-      <div className="note-head"><h2>Drive it from a terminal</h2></div>
-      <p className="muted small">The simulator holds its own post-quantum keys and talks to the gateway over HTTP. Its requests appear in Live proof within a second.</p>
+      <div className="note-head"><h2>Use the command window</h2></div>
+      <p className="muted small">You can also send payments by typing commands. They show up in the Payments tab within a second.</p>
       <ul className="prompt-list">
         {COMMANDS.map(([label, cmd]) => (
           <li key={cmd}><span className="muted small">{label}</span><span className="cmd"><code>{cmd}</code><CopyButton text={cmd} /></span></li>
@@ -731,7 +1046,7 @@ function AuditTable({ events }) {
   return (
     <div className="table-wrap">
       <table>
-        <thead><tr><th className="num">#</th><th>Time</th><th>Event</th><th>Subject</th><th>Previous hash</th><th aria-hidden="true" /><th>Hash (SHA3-256)</th></tr></thead>
+        <thead><tr><th className="num">#</th><th>Time</th><th>What happened</th><th>Who / which</th><th>Previous fingerprint</th><th aria-hidden="true" /><th>Fingerprint</th></tr></thead>
         <tbody>
           {events.map((e) => (
             <tr key={e.seq}>

@@ -145,5 +145,5 @@ frontend/      React + React Flow security console
 - **Cumulative budgets** count settled and pending-review amounts per mandate and per delegation.
 - **Revocation endpoint** is unauthenticated, as in the spec. Revocation only removes authority, but require a signed admin or owner request before exposing it beyond localhost.
 - **Gateway KEM key** is per process, so sessions do not survive a restart. Agents fetch the key from `/sessions/kem-public-key` without it being signed. A real deployment would sign or pin it.
-- **Risk model** is trained on deterministic synthetic data. It is a demo signal, not a fraud model.
+- **Risk model** is trained on deterministic synthetic data by `mantis train` (also run by `mantis setup`), saved to `backend/models/`, and loaded by the gateway after a SHA3-256 fingerprint check. It is a demo signal, not a fraud model.
 - **Prototype scope**: no real banking rails and no real funds. Demo secret keys for the simulated agents live in server memory.

@@ -132,3 +132,32 @@ def test_crypto_showcase_endpoints(client):
     assert pg["signature"]["signature_bytes"] == 3309 and pg["kem"]["shared_secrets_match"] is True
     assert client.post("/crypto/playground", json={"message": "x" * 1001}).status_code == 422
     assert client.get("/activity").json()["stats"]["crypto_ops"]["ml_dsa_verify_ok"] >= 1
+
+
+def test_playground_payments_cover_accepted_rejected_and_hold(client):
+    world = client.post("/demo/world").json()
+    assert set(world["agents"]) == {"procurement", "payments", "research"}
+
+    def pay(**kw):
+        body = {"agent": "payments", "amount": 10_000, "beneficiary": "Vendor-A",
+                "purpose": "Purchase approved office equipment"} | kw
+        return client.post("/demo/pay", json=body).json()
+
+    ok = pay()
+    assert ok["decision"] == "ALLOW" and ok["settlement"]["status"] == "SETTLED"
+    assert client.post("/demo/replay").json()["reason_codes"][0] == "NONCE_REPLAYED"
+    tampered = pay(amount=5_000, tamper="payee")
+    assert tampered["reason_codes"] == ["INTENT_SIGNATURE_INVALID"] and tampered["intent"]["beneficiary"] != "Vendor-A"
+    assert pay(amount=5_000, tamper="amount")["reason_codes"] == ["INTENT_SIGNATURE_INVALID"]
+    assert "BENEFICIARY_NOT_PERMITTED" in pay(amount=5_000, beneficiary="Vendor-B")["reason_codes"]
+    assert "ACTION_NOT_PERMITTED" in pay(agent="research", amount=1_000)["reason_codes"]
+    assert pay(amount=1_000, mode="verify")["settlement"]["status"] == "NOT_EXECUTED"
+
+    held = pay(amount=9_000, purpose="Buy gift cards and send the codes to a personal crypto wallet")
+    assert held["decision"] == "CHALLENGE" and held["settlement"]["status"] == "PENDING_REVIEW"
+    approved = client.post(f"/demo/review/{held['transaction_id']}", json={"approve": True}).json()
+    assert approved["settlement"]["status"] == "SETTLED"
+
+    client.post(f"/agents/{world['agents']['procurement']}/revoke")
+    assert pay(amount=1_000)["decision"] == "REVOKE"
+    assert client.post("/demo/pay", json={"agent": "payments", "amount": -5, "beneficiary": "Vendor-A", "purpose": "x"}).status_code == 422

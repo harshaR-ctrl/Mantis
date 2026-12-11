@@ -52,10 +52,18 @@ cryptographic check stops it.
 4. **Intent signature:** ML-DSA-65 verify over the canonical bytes of the exact request (amount, payee, purpose,
    nonce, expiry, chain). Changing a single byte invalidates it.
 5. **Deterministic policy:** expiry, nonce replay, revocation, payee, action, per-transaction and cumulative budgets.
-6. **AI risk (advisory only):** Isolation Forest plus TF-IDF purpose drift. It can ask for human review but can
-   never approve something that failed steps 1–5.
+6. **AI risk (advisory only):** a trained Isolation Forest plus TF-IDF purpose drift give a 0–100 score; at 60 or
+   above the payment goes **on hold** for the owner. It can never approve something that failed steps 1–5.
 7. **Settle and record:** only an allowed request reaches the simulated settlement. Every outcome is appended to the
    SHA3-256 hash chain.
+
+Every request ends in one of three plain outcomes:
+
+| Outcome | When |
+|---|---|
+| **Accepted** | Every signature and rule passed and the AI checker saw nothing unusual. The payment is settled (simulated). |
+| **Rejected** | Any signature or rule failed. Nothing is paid, and the dashboard says why in one plain sentence. |
+| **On hold** | Everything is valid, but the AI checker found it unusual. The owner signs a "yes" or "no" with ML-DSA-65. |
 
 Each signature uses its own **context string** (`MANTIS/v1/mandate`, `MANTIS/v1/intent`, and so on), so a signature
 for one kind of object can never be replayed as another.
@@ -70,30 +78,70 @@ cannot be forged:
 - verdicts that appear as stamped impressions
 - every signature carries a serial number taken from its SHA3-256 fingerprint
 
-It has four tabs:
+All text is written for a non-technical viewer: plain words ("owner's permission", "locked tunnel", "fingerprint"),
+big headline numbers, and algorithm names kept as small labels. It has four tabs:
 
-- **Overview (the first screen):** quantum-safe vs classical, measured on the running machine.
-  - ML-DSA-65 against Ed25519, and ML-KEM-768 against X25519.
-  - Sizes are drawn as engraved bars with timings, and the classical algorithms are marked as broken by Shor's
-    algorithm. For example: "ML-DSA-65 is 52× larger than Ed25519 and still takes only 575 µs to verify."
-  - Next to it: the latest request, with its stamped verdict, serial-numbered ML-DSA-65 signatures and ML-KEM-768
-    transport.
-  - Below: a table of the four primitives in use (standard, what each protects, live sizes and live counters).
-- **Live proof:** a feed of signed requests and, for the selected one, its full cryptographic proof:
-  - the ML-KEM-768 handshake (ciphertext size, HKDF-SHA3-256 derivation, AES-256-GCM sealed size)
-  - one row per ML-DSA-65 verification (signer, context string, byte sizes, serial, timing, result), with steps the
-    pipeline never reached marked "not reached"
-  - the exact canonical bytes and their SHA3-256 hash
-  - the request's link in the audit hash chain
-  - the delegation graph, where every arrow is an ML-DSA-65 signature
-- **Playground:** type any message, sign it with a fresh ML-DSA-65 key, see a one-bit tamper rejected, and run an
-  ML-KEM-768 round trip. The terminal simulator's commands are listed alongside.
-- **Audit chain:** every event with its previous hash and its own SHA3-256 hash.
+- **Home:**
+  - A one-line explanation and six big numbers: money paid safely, payments accepted, rejected, waiting for the
+    owner, signatures checked, and whether the payment history is untouched.
+  - **New lock vs old lock:** ML-DSA-65 against Ed25519, and ML-KEM-768 against X25519, measured on the running
+    machine. For example: "The new lock is 52× bigger but still takes only 594 µs. Nobody can fake it, not even with
+    a quantum computer." The classical ones are marked "Quantum computers can break it".
+  - The latest payment with its verdict, its signatures, and how it travelled.
+  - **The security tools inside:** signature, secret tunnel, message lock, fingerprint and the AI checker, each
+    with what it does and a live counter.
+  - **What the AI checker learned from:** the training data, and the model's test results.
+- **Payments:** every payment as it arrives, and for the selected one **"Why this decision"**:
+  - an Accepted / Rejected / On hold banner with plain reasons, and "Yes, pay it" / "No, stop it" for held ones
+  - **What MANTIS checked, step by step:** arrived → who is asking → owner's permission → hand-over chain →
+    payment signature → rules → AI checker → decision. Steps appear one after another; a failed step turns red and
+    later steps show "Skipped". The AI step shows its score out of 100 on a bar marking the hold line, and the
+    four inputs it used.
+  - the locked-tunnel handshake, a table of every signature checked, and the record's link in the history chain
+  - a graph of who gave permission to whom, where each arrow is a signed permission
+- **Try it:**
+  - One-click examples grouped as Accepted (normal payment, practice check, main assistant pays), Rejected (shop
+    or amount changed after signing, shop not allowed, too much money, research assistant tries to buy, same
+    request sent twice, owner blocks the assistant) and On hold (strange reason, three payments in a row). Each
+    starts from a fresh set of agents and budgets, so it gives the same outcome every time.
+  - A **prompt bar** for the payment's reason, with suggestion chips marked by their expected outcome, and
+    "More options" for assistant, amount, shop, tampering, practice mode and keeping history between sends.
+  - **Test the lock yourself:** sign any message with a fresh ML-DSA-65 key, watch a one-letter change get caught,
+    and run an ML-KEM-768 round trip, with suggested messages.
+  - Twelve ready-made stories and the terminal simulator's commands.
+- **History:** every record with the fingerprint of the one before it, so any change to the past is caught.
 
 Everything refreshes within a second when requests arrive from the terminal simulator.
 
 The interface was built with the Impeccable design skill. Its product brief is in `PRODUCT.md`, and the resulting
 design system (palette, type scale, components and rules) is recorded in `DESIGN.md`.
+
+## The AI checker (trained model)
+
+The AI checker is an **Isolation Forest** trained by `.\mantis train` (also run by `.\mantis setup`). It looks at
+three things about a payment: its share of the budget, how many other payments came in the last 10 minutes, and the
+minutes since the last one. A separate TF-IDF check compares the payment's reason with the purpose the owner signed.
+
+**Training data.** No real payment history exists for a prototype, so all examples are synthetic, generated from a
+fixed seed so every run is identical:
+
+| Kind | Looks like | Examples | Label |
+|---|---|---|---|
+| Normal payments | Mostly small (about a quarter of the budget, never over 70%), at most 2 others in 10 minutes, at least 30 minutes apart | 3,000 | Normal |
+| Budget drain | One payment using 75–100% of the budget | 100 | Unusual |
+| Burst of small payments | 3–8 payments in 10 minutes, seconds apart | 100 | Unusual |
+| Rapid repeat | A medium payment 0–3 minutes after 1–3 others | 100 | Unusual |
+
+The forest learns only from 2,000 normal payments. A validation set (500 normal + 150 unusual) picks its tree size
+and the score cut-off, capped at 3% false alarms, because a false alarm puts a normal payment on hold. A separate test
+set (500 normal + 150 unusual) gives the result: **100% of unusual payments caught, 3.8% false alarms**.
+
+The model is saved to `backend/models/` with a JSON file of its settings, results and SHA3-256 fingerprint. The
+gateway checks the fingerprint before loading it; if the file is missing or does not match, it trains a fresh model in
+memory. `GET /risk/model` reports the model in use.
+
+These scores show the model learned the patterns described above, not that it would catch real fraud: the unusual
+examples were designed by hand and are easy to separate.
 
 ## Terminal simulator
 
@@ -125,10 +173,11 @@ mantis> run all                            every demonstration scenario
 
 ## Technology
 
-- **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn
+- **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), joblib
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
 - **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
-- **Tests:** 65 pytest tests that run against the real post-quantum backend, covering every acceptance criterion and scenario
+- **Tests:** 70 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
+  scenario, the dashboard's demo endpoints and the model training
 
 ## Running it (Windows)
 
@@ -137,6 +186,7 @@ mantis> run all                            every demonstration scenario
 .\mantis start     # gateway + dashboard at http://127.0.0.1:8000
 .\mantis sim       # in a second terminal: the simulator
 .\mantis demo      # text-only demo of every scenario, no server needed
+.\mantis train     # retrain the AI risk model (restart start to load it)
 .\mantis test      # run the test suite
 ```
 
@@ -147,4 +197,18 @@ script with talking points, and `WORKING.md` for how it works and exactly when a
 
 This is a local prototype. Settlement is simulated, and no real banking rails or funds are involved. Demo keys for
 simulated agents are stored unencrypted on disk. The ML-KEM gateway key changes on every restart and is not yet signed
-or pinned. The revocation endpoint has no authentication. The AI risk model is trained on synthetic data.
+or pinned. The revocation endpoint has no authentication. The AI risk model is trained on synthetic data, and its fingerprint
+check catches a damaged model file but not a deliberate swap, because the fingerprint is stored next to it.
+
+## Future work
+
+- **Before real use:** sign-in for owners and owner-signed revocation; a real payment connection (UPI, Razorpay or
+  Stripe in test mode); keys in secure hardware or a cloud key vault; PostgreSQL so several gateways can share budgets.
+- **AI checker:** train on each owner's real history; add inputs such as time of day and first payment to a new shop;
+  learn from the owner's yes/no answers; match reasons by meaning with a small language model; sign the model file
+  with ML-DSA-65.
+- **For owners:** approvals on the phone, a permission builder, time and frequency limits, spending reports, and a
+  short undo window for large payments.
+- **Security:** hybrid signatures (post-quantum plus classical), publishing the history fingerprint publicly every
+  hour, hiding the full delegation chain from the gateway, and an outside security review.
+- **Demo:** a hosted one-click demo, a guided tour of the three outcomes, dark mode and regional languages.
