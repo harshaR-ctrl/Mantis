@@ -98,7 +98,7 @@ const inr = (paise) =>
 const bytes = (n) => `${n.toLocaleString('en-IN')} B`
 const us = (n) => (n >= 1000 ? `${(n / 1000).toFixed(2)} ms` : `${n.toFixed(n < 10 ? 1 : 0)} µs`)
 const shortId = (id) => id?.split('.')[0] ?? '—'
-const source = (id) => ({ cli: 'Terminal', ui: 'Dashboard' })[id?.split('.')[1]?.split('-')[0]] ?? 'API'
+const source = (id) => ({ cli: 'Terminal', ui: 'Dashboard', sim: 'Simulator' })[id?.split('.')[1]?.split('-')[0]] ?? 'API'
 const localTime = (iso) => new Date(iso.endsWith('Z') ? iso : iso + 'Z').toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
 // ---------------------------------------------------------------- primitives
@@ -218,19 +218,25 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    let since = 0, stopped = false, timer
+    // Pushed over server-sent events (~0.15 s); falls back to polling if the stream isn't available.
+    let since = 0, stopped = false, timer, es
+    const apply = (a) => {
+      setLive({ ok: true, at: new Date() })
+      if (!a.changed) return
+      since = a.seq
+      // each update carries only new records: merge them in, newest first, keeping the latest 400
+      setActivity((prev) => ({ ...a, events: [...a.events, ...(prev?.events ?? []).filter((e) => e.seq < (a.events.at(-1)?.seq ?? Infinity))].slice(0, 400) }))
+    }
     async function tick() {
-      try {
-        const a = await api(`/activity?since=${since}`)
-        setLive({ ok: true, at: new Date() })
-        if (a.changed) { since = a.seq; setActivity(a) }
-      } catch {
-        setLive({ ok: false, at: new Date() })
-      }
+      try { apply(await api(`/activity?since=${since}`)) } catch { setLive({ ok: false, at: new Date() }) }
       if (!stopped) timer = setTimeout(tick, POLL_MS)
     }
-    tick()
-    return () => { stopped = true; clearTimeout(timer) }
+    if (window.EventSource) {
+      es = new EventSource(`${API}/events`)
+      es.onmessage = (e) => apply(JSON.parse(e.data))
+      es.onerror = () => setLive({ ok: false, at: new Date() })  // EventSource reconnects by itself
+    } else tick()
+    return () => { stopped = true; clearTimeout(timer); es?.close() }
   }, [])
 
   const feed = useMemo(() => (activity?.events ?? []).filter((e) => FEED_KINDS.has(e.kind)), [activity])

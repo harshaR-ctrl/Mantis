@@ -1,10 +1,12 @@
 """FastAPI gateway. Routes stay thin: every decision is made by gateway.Gateway."""
+import asyncio
+import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from typing import Annotated, Literal
 
@@ -140,6 +142,29 @@ def create_app(db_path=None) -> FastAPI:
     def activity(request: Request, since: int = 0):
         """Polled by the dashboard (~1 s). Anything any client does appends an audit event, so it shows up here."""
         return gw(request).activity(since)
+
+    @app.get("/events")
+    async def events(request: Request, since: int = 0, max_events: int = 0):
+        """Server-sent events: the dashboard gets each new audit record within ~0.15 s instead of polling."""
+        g = gw(request)
+
+        async def stream():
+            last, sent, quiet = since, 0, 0.0
+            while not await request.is_disconnected():
+                a = await asyncio.to_thread(g.activity, last)
+                if a["changed"]:
+                    last, sent, quiet = a["seq"], sent + 1, 0.0
+                    yield f"data: {json.dumps(a)}\n\n"
+                    if max_events and sent >= max_events:
+                        return
+                elif quiet >= 5:  # heartbeat, so the dashboard knows the gateway is alive
+                    quiet = 0.0
+                    yield f"data: {json.dumps({'seq': last, 'changed': False})}\n\n"
+                await asyncio.sleep(0.15)
+                quiet += 0.15
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.get("/mandates/{mandate_id}/view")
     def mandate_view(mandate_id: str, request: Request, agents: str = ""):

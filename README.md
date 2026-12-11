@@ -32,7 +32,15 @@ From the project folder, in PowerShell or cmd:
 .\mantis start        # gateway + dashboard; opens http://127.0.0.1:8000
 ```
 
-In a second terminal:
+In a second terminal, **one command fills the dashboard with live traffic**:
+
+```powershell
+.\mantis simulate                    # everyday payments + attacks + held payments until Ctrl+C
+.\mantis simulate --count 50 --seed 1 # a fixed, repeatable run of 50
+```
+
+Each line shows the verdict and reason; the dashboard receives every result over server-sent events (`/events`)
+within about 0.15 s. Or drive it by hand:
 
 ```powershell
 .\mantis sim          # interactive prompt; type setup, pay 25000, replay, run all, ...
@@ -55,7 +63,7 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 101 tests
+../.venv/Scripts/python -m pytest -q                                  # 115 tests
 ../.venv/Scripts/python -m mantis.train                               # train + sign the risk model (~/.mantis key)
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 

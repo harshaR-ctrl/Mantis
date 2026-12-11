@@ -10,14 +10,16 @@ sends them; the dashboard picks every result up from /activity within a second.
 import argparse
 import json
 import os
+import random
 import shlex
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import httpx
 
-from . import crypto, demo
+from . import crypto, demo, traffic
 from .gateway import GatewayError
 from .models import AuthorizationRequest, Delegation, Mandate, SealedMessage
 from .gateway import now_utc
@@ -191,6 +193,40 @@ def cmd_revoke(gw, args):
           f"contained delegations: {out['contained_delegations']}")
 
 
+WORDS = {"ALLOW": "ACCEPTED", "CHALLENGE": "ON HOLD", "BLOCK": "REJECTED", "REVOKE": "REJECTED"}
+
+
+def cmd_simulate(gw, args):
+    """Live traffic: a seeded mix of everyday payments, attacks and suspicious requests, each in a fresh world.
+    Every result appears on the dashboard as it happens. Ctrl+C stops it."""
+    rng = random.Random(args.seed)
+    counts, n = Counter(), 0
+    print(f"Simulating {'until Ctrl+C' if not args.count else f'{args.count} transactions'} at "
+          f"{'full speed' if not args.rate else f'{args.rate:g}/s'} against {args.url}  (dashboard: {args.url}/#proof)")
+    try:
+        while not args.count or n < args.count:
+            started, name = time.perf_counter(), traffic.pick(rng)
+            n += 1
+            title = traffic.STORIES[name]["title"]
+            try:
+                r = traffic.run_story(gw, name, rng)
+            except (GatewayError, GatewayIdentityError) as e:
+                counts["ERROR"] += 1
+                print(f"{n:>5}  {'ERROR':<9} {title:<32} {getattr(e, 'code', e)}")
+                continue
+            d = r.get("decision", "-")
+            counts[WORDS.get(d, d)] += 1
+            it = r.get("intent") or {}
+            reason = (r.get("reason_codes") or [""])[0]
+            print(f"{n:>5}  {_paint(f'{WORDS.get(d, d):<9}', d)} {title:<32} Rs {it.get('amount', 0) // INR:>7,} -> "
+                  f"{it.get('beneficiary', '-'):<9} {reason}", flush=True)
+            if args.rate:
+                time.sleep(max(0.0, 1 / args.rate - (time.perf_counter() - started)))
+    except KeyboardInterrupt:
+        print()
+    print(f"\n{n} transactions: " + ", ".join(f"{v} {k.lower()}" for k, v in counts.most_common()))
+
+
 def cmd_mitm(gw, args):
     """Attack: a man-in-the-middle swaps the gateway's ML-KEM key. The pinned identity makes the client refuse."""
     w, _ = _load(gw, args.wallet)
@@ -221,7 +257,7 @@ def cmd_mitm(gw, args):
 
 
 COMMANDS = {"scenarios": cmd_scenarios, "run": cmd_run, "setup": cmd_setup, "pay": cmd_pay, "replay": cmd_replay,
-            "review": cmd_review, "revoke": cmd_revoke, "mitm": cmd_mitm}
+            "review": cmd_review, "revoke": cmd_revoke, "mitm": cmd_mitm, "simulate": cmd_simulate}
 
 
 def build_parser():
@@ -254,13 +290,17 @@ def build_parser():
     rk.add_argument("role", choices=["procurement", "payments", "research"])
     rk.add_argument("--reason", default="Reported compromised")
     sub.add_parser("mitm", help="attack: swap the gateway's ML-KEM key and watch the pinned client refuse")
+    sm = sub.add_parser("simulate", help="live traffic: a mix of payments and attacks, shown on the dashboard as it happens")
+    sm.add_argument("--rate", type=float, default=2.0, help="transactions per second (0 = as fast as possible)")
+    sm.add_argument("--count", type=int, default=0, help="stop after this many (0 = until Ctrl+C)")
+    sm.add_argument("--seed", type=int, default=None, help="repeat the exact same sequence")
     return p
 
 
 def repl(args, http):
     print(f"MANTIS simulator -> {args.url}   (dashboard: {args.url}/)\n"
           "commands: setup | pay 25000 [--to Vendor-B] [--tamper-amount 70000] | replay | revoke procurement |\n"
-          "          review <tx> --approve | mitm | run [all|name...] | scenarios | help | exit")
+          "          review <tx> --approve | mitm | simulate [--rate 2] | run [all|name...] | scenarios | help | exit")
     while True:
         try:
             line = input("mantis> ").strip()

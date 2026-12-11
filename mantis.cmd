@@ -1,5 +1,5 @@
 @echo off
-rem MANTIS launcher. Usage: mantis <setup|start|sim|demo|train|test|reset|help> [args]
+rem MANTIS launcher. Usage: mantis <setup|start|sim|simulate|demo|train|test|reset|help> [args]
 setlocal
 set "ROOT=%~dp0"
 set "PY=%ROOT%.venv\Scripts\python.exe"
@@ -11,6 +11,7 @@ if "%CMD%"=="" goto help
 if /i "%CMD%"=="setup" goto setup
 if /i "%CMD%"=="start" goto start
 if /i "%CMD%"=="sim"   goto sim
+if /i "%CMD%"=="simulate" goto simulate
 if /i "%CMD%"=="demo"  goto demo
 if /i "%CMD%"=="train" goto train
 if /i "%CMD%"=="test"  goto test
@@ -48,6 +49,11 @@ start "" /b cmd /c "timeout /t 3 /nobreak >nul & start %MANTIS_URL%"
 cd /d "%ROOT%backend"
 "%PY%" -m uvicorn mantis.api:create_app --factory --host 127.0.0.1 --port %MANTIS_PORT%
 exit /b %ERRORLEVEL%
+
+:simulate
+call :need || exit /b 1
+set "ARGS=simulate"
+goto collect
 
 :sim
 call :need || exit /b 1
@@ -98,6 +104,8 @@ echo   mantis setup          install everything (first time only)
 echo   mantis start          start the gateway + dashboard and open the browser
 echo   mantis sim            interactive simulator (use a second terminal)
 echo   mantis sim pay 25000  one-shot simulator command (any prompt command works)
+echo   mantis simulate       live traffic: payments + attacks, shown on the dashboard as they happen
+echo                         (--rate 5, --count 50, --seed 1; Ctrl+C to stop)
 echo   mantis demo           text-only demo of every attack, no server needed
 echo   mantis train          retrain the AI risk model (restart start to load it)
 echo   mantis test           run the test suite

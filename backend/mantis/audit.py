@@ -26,11 +26,19 @@ def append(db, at, kind, transaction_id, body: dict) -> str:
     return event_id
 
 
-def verify(db) -> dict:
-    rows = db.execute("SELECT seq, event_id, at, kind, transaction_id, body, prev_hash, hash FROM audit_events ORDER BY seq").fetchall()
-    prev = GENESIS
+def check(db, after_seq=0, prev=GENESIS):
+    """Verify every record after `after_seq`, whose predecessor's hash is `prev`. Returns (result, anchor): anchor is
+    the second-to-last verified record, so the next incremental check re-verifies the newest one too."""
+    rows = db.execute("SELECT seq, event_id, at, kind, transaction_id, body, prev_hash, hash FROM audit_events"
+                      " WHERE seq > ? ORDER BY seq", (after_seq,)).fetchall()
+    anchor = last = (after_seq, prev)
     for seq, event_id, at, kind, tid, body, prev_hash, h in rows:
         if prev_hash != prev or h != _digest(prev_hash, event_id, at, kind, tid, body):
-            return {"valid": False, "broken_at": seq, "count": len(rows)}
-        prev = h
-    return {"valid": True, "broken_at": None, "count": len(rows)}
+            return {"valid": False, "broken_at": seq}, None
+        anchor, last, prev = last, (seq, h), h
+    return {"valid": True, "broken_at": None}, anchor
+
+
+def verify(db) -> dict:
+    result, _ = check(db)
+    return result | {"count": db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]}

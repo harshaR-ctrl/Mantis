@@ -12,6 +12,7 @@ by quantum computers. MANTIS proves every step with post-quantum cryptography.
 1. **Terminal 1:** `.\mantis reset`, then `.\mantis start`. The dashboard opens at http://127.0.0.1:8000. Note the
    line `MANTIS gateway identity (SHA3-256 ...)`: that is the gateway's fingerprint.
 2. **Terminal 2:** `.\mantis sim`, then type `setup`. It prints the fingerprint it pinned; it matches Terminal 1.
+   For a busy, self-running dashboard instead, open a third terminal and run `.\mantis simulate`.
 3. **Layout:** put the browser and Terminal 2 side by side, with the browser on the **Home** tab.
 4. **Stale tabs:** if a browser tab still shows an old version, press **Ctrl+F5**.
 

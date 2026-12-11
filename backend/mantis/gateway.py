@@ -108,6 +108,9 @@ class Gateway:
         self.identity_sha3 = crypto.sha3_256_hex(self.identity_public_key)
         self._rotate_kem()  # ML-KEM-768 keypair for agent-to-gateway sessions; new each start, always signed
         self._sessions = {}
+        # Dashboard chain badge: re-hash only new records, plus a full re-check at least this often.
+        self.audit_full_check_seconds = 5.0
+        self._chain_anchor, self._last_full_check = None, 0.0
         self.ops = Counter()  # crypto operations performed by this gateway since start
 
     def _check_schema(self):
@@ -594,26 +597,36 @@ class Gateway:
         with self.lock:
             return audit.verify(self.db)
 
+    def chain_status(self):
+        with self.lock:
+            full = self._chain_anchor is None or time.monotonic() - self._last_full_check >= self.audit_full_check_seconds
+            result, anchor = audit.check(self.db, *((0, audit.GENESIS) if full else self._chain_anchor))
+            if full:
+                self._last_full_check = time.monotonic()
+            self._chain_anchor = anchor if result["valid"] else None  # after any doubt, check everything again
+            return result | {"count": self.db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]}
+
     def transactions(self, transaction_id):
         with self.lock:
             rows = self.db.execute("SELECT * FROM transactions WHERE transaction_id=? ORDER BY attempt_id", (transaction_id,)).fetchall()
         return [{**dict(r), "result": json.loads(r["result"]), "delegation_chain": json.loads(r["delegation_chain"])} for r in rows]
 
-    def activity(self, since=0, limit=60):
-        """Dashboard poll: cheap when nothing changed, otherwise the latest audit events and totals."""
+    def activity(self, since=0, limit=500):
+        """Dashboard update: cheap when nothing changed. Otherwise every record after `since` (newest first, at most
+        `limit`; a first snapshot gets the newest 200) plus totals, so fast traffic never skips a payment."""
         with self.lock:
             seq = self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM audit_events").fetchone()[0]
             if seq == since:
                 return {"seq": seq, "changed": False}
-            events = [dict(r) | {"body": json.loads(r["body"])}
-                      for r in self.db.execute("SELECT * FROM audit_events ORDER BY seq DESC LIMIT ?", (limit,))]
+            events = [dict(r) | {"body": json.loads(r["body"])} for r in self.db.execute(
+                "SELECT * FROM audit_events WHERE seq > ? ORDER BY seq DESC LIMIT ?", (since, limit if since else 200))]
             decisions = dict(self.db.execute("SELECT decision, COUNT(*) FROM transactions WHERE mode='execute' GROUP BY decision").fetchall())
             amount, count = self.db.execute("SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM settlements").fetchone()
             pending = self.db.execute("SELECT COUNT(*) FROM transactions WHERE state='PENDING_REVIEW'").fetchone()[0]
             timeline = [{"minute": m, "decision": d, "count": n} for m, d, n in self.db.execute(
                 "SELECT substr(created_at, 1, 16), decision, COUNT(*) FROM transactions WHERE mode='execute' AND created_at >= ?"
                 " GROUP BY 1, 2 ORDER BY 1", (ts(now_utc() - TIMELINE_WINDOW),))]
-            return {"seq": seq, "changed": True, "chain": audit.verify(self.db), "events": events,
+            return {"seq": seq, "changed": True, "chain": self.chain_status(), "events": events,
                     "stats": {"crypto_ops": self.crypto_ops(), "decisions": decisions, "settled_amount": amount, "settlements": count,
                               "pending_review": pending, "timeline": timeline}}
 
