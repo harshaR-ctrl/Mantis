@@ -136,9 +136,26 @@ pay 1000
 
 ---
 
+## 7b. Optional: rewrite history (60 s)
+
+Use a throwaway database for this (it really edits records): stop the gateway, `set MANTIS_DB_PATH=demo.db`, start it
+again, run `.\mantis simulate --count 20`.
+
+**Type:**
+```
+.\mantis verify-log save
+.\mantis sim tamper-history --seq 5 --rewrite
+.\mantis verify-log check
+```
+> "An insider edits a payment in the database and re-links every later fingerprint, so the history chain looks perfect
+> from the inside. But I saved a signed Merkle tree head before the edit, and the consistency proof no longer
+> works out: tampering detected, without ever reading the database."
+
+---
+
 ## 8. History and close (30 s)
 
-**Show:** the History tab.
+**Show:** the History tab: the signed summary card, then click **Prove** on any record.
 
 **Say:**
 > "Every record holds the fingerprint of the one before it, so editing the past breaks the chain, and the badge at the

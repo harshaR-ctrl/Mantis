@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Background, MarkerType, ReactFlow } from '@xyflow/react'
+import { sha3_256 } from '@noble/hashes/sha3.js'
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js'
 
 const API = import.meta.env.DEV ? '/api' : ''
 const POLL_MS = 1000
@@ -302,6 +304,7 @@ export default function App() {
               <h2>Tamper-proof history</h2>
               <span className="muted small">Every record holds the fingerprint of the one before it, so changing the past is caught · {activity?.chain?.count ?? 0} records</span>
             </div>
+            <TreeHeadCard seq={activity?.seq} />
             <AuditTable events={activity?.events ?? []} />
           </section>
         )}
@@ -1137,11 +1140,90 @@ function Simulator() {
   )
 }
 
+// ---------------------------------------------------------------- transparency log, checked in the browser
+// Same bytes as the server's canonical JSON: sorted keys, no spaces, NFC strings, integers only.
+function canon(v) {
+  if (v === null || typeof v !== 'object') return JSON.stringify(typeof v === 'string' ? v.normalize('NFC') : v)
+  if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`
+  return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k.normalize('NFC'))}:${canon(v[k])}`).join(',')}}`
+}
+const H = (...parts) => sha3_256(Uint8Array.from(parts.flatMap((p) => [...p])))
+
+// RFC 9162 section 2.1.3.2, as on the server (mantis/merkle.py)
+function verifyInclusion(leaf, index, size, proof, root) {
+  if (index >= size) return false
+  let fn = index, sn = size - 1, r = leaf
+  for (const p of proof) {
+    if (sn === 0) return false
+    if (fn & 1 || fn === sn) {
+      r = H([1], p, r)
+      if (!(fn & 1)) while (fn && !(fn & 1)) { fn >>= 1; sn >>= 1 }
+    } else r = H([1], r, p)
+    fn >>= 1; sn >>= 1
+  }
+  return sn === 0 && bytesToHex(r) === bytesToHex(root)
+}
+
+async function proveInBrowser(seq, head) {
+  const inc = await api(`/log/inclusion/${seq}?tree_size=${head.tree_size}`)
+  const r = inc.record
+  const digest = bytesToHex(sha3_256(utf8ToBytes(canon({ prev_hash: r.prev_hash, event_id: r.event_id, at: r.at, kind: r.kind,
+    transaction_id: r.transaction_id, body: JSON.parse(r.body) }))))
+  if (digest !== r.hash) return { ok: false, why: 'its fingerprint does not match its contents' }
+  const ok = verifyInclusion(H([0], hexToBytes(digest)), inc.leaf_index, inc.tree_size, inc.proof.map(hexToBytes), hexToBytes(head.root_hash))
+  return ok ? { ok: true } : { ok: false, why: 'the Merkle proof does not lead to the signed root' }
+}
+
+function TreeHeadCard({ seq }) {
+  const [head, setHead] = useState(null)
+  const [error, setError] = useState(null)
+  const refresh = () => api('/log/tree-head').then((h) => { setHead(h); setError(null) }).catch((e) => setError(e.message))
+  useEffect(() => { refresh() }, [])
+  const th = head?.tree_head
+  return (
+    <div className="slip inset treehead">
+      <div className="slip-head">
+        <h3>Signed summary of the whole history</h3>
+        <button onClick={refresh}>Sign a new one{seq && th && seq > th.tree_size ? ` (${seq - th.tree_size} new records)` : ''}</button>
+      </div>
+      {error && <p className="explain"><StatusIcon {...BAD} size={14} />{error}</p>}
+      {th && <>
+        <p className="slip-figure tnum">{th.tree_size.toLocaleString('en-IN')}<span> records sealed</span></p>
+        <p className="muted small">Merkle root <code>{th.root_hash.slice(0, 24)}…</code> · signed {localTime(th.timestamp)} with the gateway's
+          ML-DSA-65 key <code>{th.identity_key_sha3.slice(0, 12)}…</code>. Save it with <code>.\mantis verify-log save</code>; later,
+          <code> verify-log check</code> proves nothing in it was changed, even if the whole fingerprint chain were rebuilt.</p>
+      </>}
+      <HeadStore head={th} />
+    </div>
+  )
+}
+
+// The audit rows need the current head; a tiny module-level store avoids threading props through the page.
+let currentHead = null
+const headListeners = new Set()
+function HeadStore({ head }) {
+  useEffect(() => { currentHead = head; headListeners.forEach((f) => f(head)) }, [head])
+  return null
+}
+function useHead() {
+  const [head, setHead] = useState(currentHead)
+  useEffect(() => { headListeners.add(setHead); return () => headListeners.delete(setHead) }, [])
+  return head
+}
+
+function ProveButton({ seq }) {
+  const head = useHead()
+  const [res, setRes] = useState(null)
+  if (!head || seq > head.tree_size) return <span className="muted small">after summary</span>
+  if (res) return res.ok ? <Status s={{ ...OK, label: 'In the history' }} /> : <span title={res.why}><Status s={{ ...BAD, label: "Doesn't match" }} /></span>
+  return <button className="copy" onClick={() => proveInBrowser(seq, head).then(setRes).catch((e) => setRes({ ok: false, why: e.message }))}>Prove</button>
+}
+
 function AuditTable({ events }) {
   return (
     <div className="table-wrap">
       <table>
-        <thead><tr><th className="num">#</th><th>Time</th><th>What happened</th><th>Who / which</th><th>Previous fingerprint</th><th aria-hidden="true" /><th>Fingerprint</th></tr></thead>
+        <thead><tr><th className="num">#</th><th>Time</th><th>What happened</th><th>Who / which</th><th>Previous fingerprint</th><th aria-hidden="true" /><th>Fingerprint</th><th>Proof <span className="muted">(checked in your browser)</span></th></tr></thead>
         <tbody>
           {events.map((e) => (
             <tr key={e.seq}>
@@ -1150,6 +1232,7 @@ function AuditTable({ events }) {
               <td><code className="muted">{e.prev_hash.slice(0, 20)}</code></td>
               <td aria-hidden="true"><svg width="20" height="10" viewBox="0 0 20 10"><path d="M1 5h16M13 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg></td>
               <td><code>{e.hash.slice(0, 20)}</code></td>
+              <td><ProveButton seq={e.seq} /></td>
             </tr>
           ))}
         </tbody>

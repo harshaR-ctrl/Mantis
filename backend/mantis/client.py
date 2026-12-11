@@ -63,6 +63,15 @@ class HttpGateway:
     def revoke(self, rev):
         return self._call("POST", "/revocations", rev.model_dump())
 
+    def log_tree_head(self):
+        return self._call("GET", "/log/tree-head")
+
+    def log_inclusion(self, seq, tree_size):
+        return self._call("GET", f"/log/inclusion/{seq}?tree_size={tree_size}")
+
+    def log_consistency(self, first, second):
+        return self._call("GET", f"/log/consistency?from={first}&to={second}")
+
     def review(self, r):
         return self._call("POST", f"/transactions/{r.transaction_id}/review", r.model_dump())
 
@@ -194,6 +203,39 @@ def cmd_revoke(gw, args):
           f"contained delegations: {out['contained_delegations']}")
 
 
+def tamper_history(db_path, seq, rewrite=False):
+    """Attack: edit audit record `seq` directly in the database. With `rewrite`, also recompute every later hash so the
+    SHA3 chain looks intact from the inside; only a tree head saved outside (`verify-log`) can then catch it."""
+    import sqlite3
+    from . import audit
+    raw = sqlite3.connect(db_path)
+    try:
+        row = raw.execute("SELECT body FROM audit_events WHERE seq=?", (seq,)).fetchone()
+        if row is None:
+            raise GatewayError(f"NO_RECORD_{seq}", 404)
+        body = json.loads(row[0])
+        body["amount"] = body.get("amount", 0) * 100 + 1  # e.g. turn a payment into a much bigger one
+        raw.execute("UPDATE audit_events SET body=? WHERE seq=?", (json.dumps(body, sort_keys=True), seq))
+        if rewrite:
+            prev = raw.execute("SELECT hash FROM audit_events WHERE seq<? ORDER BY seq DESC LIMIT 1", (seq,)).fetchone()
+            prev = prev[0] if prev else audit.GENESIS
+            for s, event_id, at, kind, tid, b in raw.execute("SELECT seq, event_id, at, kind, transaction_id, body FROM audit_events"
+                                                            " WHERE seq>=? ORDER BY seq", (seq,)).fetchall():
+                h = audit._digest(prev, event_id, at, kind, tid, b)
+                raw.execute("UPDATE audit_events SET prev_hash=?, hash=? WHERE seq=?", (prev, h, s))
+                prev = h
+        raw.commit()
+    finally:
+        raw.close()
+
+
+def cmd_tamper_history(gw, args):
+    tamper_history(args.db, args.seq, args.rewrite)
+    print(f"  attack: edited audit record #{args.seq} in {args.db}"
+          + (" and re-linked every later hash, so the chain looks intact" if args.rewrite else ""))
+    print("  now run `.\\mantis verify-log check`: a tree head saved before the edit exposes it")
+
+
 WORDS = {"ALLOW": "ACCEPTED", "CHALLENGE": "ON HOLD", "BLOCK": "REJECTED", "REVOKE": "REJECTED"}
 
 
@@ -299,7 +341,8 @@ def cmd_mitm(gw, args):
 
 
 COMMANDS = {"scenarios": cmd_scenarios, "run": cmd_run, "setup": cmd_setup, "pay": cmd_pay, "replay": cmd_replay,
-            "review": cmd_review, "revoke": cmd_revoke, "mitm": cmd_mitm, "simulate": cmd_simulate}
+            "review": cmd_review, "revoke": cmd_revoke, "mitm": cmd_mitm, "simulate": cmd_simulate,
+            "tamper-history": cmd_tamper_history}
 
 
 def build_parser():
@@ -332,6 +375,10 @@ def build_parser():
     rk.add_argument("role", choices=["procurement", "payments", "research"])
     rk.add_argument("--reason", default="Reported compromised")
     sub.add_parser("mitm", help="attack: swap the gateway's ML-KEM key and watch the pinned client refuse")
+    th = sub.add_parser("tamper-history", help="attack: edit a history record directly in the database")
+    th.add_argument("--seq", type=int, default=5, help="which audit record to edit")
+    th.add_argument("--rewrite", action="store_true", help="also re-link the whole hash chain after it")
+    th.add_argument("--db", default="mantis.db", help="the gateway's database file")
     sm = sub.add_parser("simulate", help="live traffic: a mix of payments and attacks, shown on the dashboard as it happens")
     sm.add_argument("--rate", type=float, default=2.0, help="transactions per second (0 = as fast as possible)")
     sm.add_argument("--count", type=int, default=0, help="stop after this many (0 = until Ctrl+C)")

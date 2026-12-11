@@ -23,8 +23,9 @@ CTX_SESSION = b"MANTIS/v1/session"
 CTX_GATEWAY_KEM = b"MANTIS/v1/gateway-kem"
 CTX_REVOCATION = b"MANTIS/v1/revocation"
 CTX_MODEL = b"MANTIS/v1/model"
+CTX_TREE_HEAD = b"MANTIS/v1/tree-head"
 CONTEXTS = (CTX_MANDATE, CTX_DELEGATION, CTX_INTENT, CTX_REVIEW, CTX_REGISTER, CTX_SESSION, CTX_GATEWAY_KEM,
-            CTX_REVOCATION, CTX_MODEL)
+            CTX_REVOCATION, CTX_MODEL, CTX_TREE_HEAD)
 Hex64 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Nonce = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")]
 
@@ -116,6 +117,15 @@ class GatewayKemBundle(Strict):
     identity_key_sha3: Hex64  # fingerprint of the signing identity key, which clients pin
     created_at: Timestamp
     expires_at: Timestamp
+    signature: Sig
+
+
+class TreeHead(Strict):
+    """The gateway's signed commitment to the first `tree_size` audit records (Merkle root, SHA3-256)."""
+    tree_size: Annotated[StrictInt, Field(ge=0)]
+    root_hash: Hex64
+    timestamp: Timestamp
+    identity_key_sha3: Hex64
     signature: Sig
 
 

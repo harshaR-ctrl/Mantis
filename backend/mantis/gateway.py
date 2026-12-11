@@ -16,10 +16,10 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import audit, crypto, keys
+from . import audit, crypto, keys, merkle
 from .models import (CTX_DELEGATION, CTX_GATEWAY_KEM, CTX_INTENT, CTX_MANDATE, CTX_REGISTER, CTX_REVIEW, CTX_REVOCATION,
-                     CTX_SESSION, AgentRegistration, AuthorizationRequest, Delegation, GatewayKemBundle, Mandate, Review,
-                     Revocation, SealedMessage, SessionOpen)
+                     CTX_SESSION, CTX_TREE_HEAD, AgentRegistration, AuthorizationRequest, Delegation, GatewayKemBundle, Mandate, Review,
+                     Revocation, SealedMessage, SessionOpen, TreeHead)
 from .risk import RiskEngine
 
 SCHEMA = """
@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS agent_revocations(agent_id TEXT NOT NULL, mandate_id 
 CREATE TABLE IF NOT EXISTS revocation_requests(revocation_id TEXT PRIMARY KEY, nonce TEXT NOT NULL UNIQUE, issuer_id TEXT NOT NULL,
   at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tree_heads(tree_size INTEGER PRIMARY KEY, body TEXT NOT NULL);
 """
 SCHEMA_VERSION = "3"
 SIGNATURE_MODES = ("pq", "hybrid")
@@ -56,7 +57,8 @@ SESSION_TTL = timedelta(minutes=30)
 TIMELINE_WINDOW = timedelta(minutes=15)  # dashboard's per-minute decision chart
 CLOCK_SKEW = timedelta(minutes=5)
 KEM_BUNDLE_TTL = timedelta(hours=24)
-MAX_INTENT_LIFETIME = timedelta(hours=1)  # a signed payment can't be stockpiled for later use  # the signed ML-KEM key is replaced before this runs out
+MAX_INTENT_LIFETIME = timedelta(hours=1)
+TREE_HEAD_EVERY = 64  # publish a signed Merkle tree head at least every this many audit records  # a signed payment can't be stockpiled for later use  # the signed ML-KEM key is replaced before this runs out
 
 
 class GatewayError(Exception):
@@ -99,6 +101,7 @@ def scope_violations(parent, child):
 class Gateway:
     def __init__(self, db_path, risk_threshold=60, ai_enabled=True, key_dir=None, signature_mode=None):
         self.crypto = crypto.get_backend()
+        self.db_path = db_path
         # pq: ML-DSA-65 required. hybrid: ML-DSA-65 AND Ed25519 required. Either way a present signature must verify.
         self.signature_mode = signature_mode or os.environ.get("MANTIS_SIGNATURE_MODE", "pq")
         if self.signature_mode not in SIGNATURE_MODES:
@@ -433,6 +436,7 @@ class Gateway:
         link = self.db.execute("SELECT hash, prev_hash FROM audit_events WHERE event_id=?", (result["audit_event_id"],)).fetchone()
         result["audit"] = {"event_id": result["audit_event_id"], "hash": link["hash"], "prev_hash": link["prev_hash"], "hash_algorithm": "SHA3-256"}
         self.db.execute("UPDATE transactions SET result=? WHERE attempt_id=?", (json.dumps(result), cur.lastrowid))
+        self._maybe_publish_tree_head()
         return result
 
     def _committed(self, where, args):
@@ -640,6 +644,54 @@ class Gateway:
     def verify_audit(self):
         with self.lock:
             return audit.verify(self.db)
+
+    # ---------- Merkle transparency log (RFC 6962 style, SHA3-256) over the audit records ----------
+    def _leaves(self, size):
+        rows = self.db.execute("SELECT hash FROM audit_events ORDER BY seq LIMIT ?", (size,)).fetchall()
+        return [merkle.leaf_hash(bytes.fromhex(h)) for (h,) in rows]
+
+    def _log_size(self):
+        return self.db.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0]
+
+    def tree_head(self):
+        """Sign (ML-DSA-65, MANTIS/v1/tree-head) and publish the Merkle root of every audit record so far."""
+        with self.lock, self.db:
+            size = self._log_size()
+            fields = {"tree_size": size, "root_hash": merkle.root(self._leaves(size)).hex(), "timestamp": ts(now_utc()),
+                      "identity_key_sha3": self.identity_sha3}
+            sig = self.crypto.sign(self._identity_secret_key, crypto.canonical_bytes(fields), CTX_TREE_HEAD)
+            head = TreeHead(**fields, signature=crypto.b64e(sig))
+            self.db.execute("INSERT OR REPLACE INTO tree_heads VALUES (?,?)", (size, head.model_dump_json()))
+            return {"tree_head": head.model_dump(), "identity_public_key": crypto.b64e(self.identity_public_key),
+                    "identity_key_sha3": self.identity_sha3}
+
+    def _maybe_publish_tree_head(self):
+        last = self.db.execute("SELECT COALESCE(MAX(tree_size), 0) FROM tree_heads").fetchone()[0]
+        if self._log_size() - last >= TREE_HEAD_EVERY:
+            self.tree_head()
+
+    def inclusion(self, seq, tree_size=None):
+        """Proof that audit record `seq` is leaf seq-1 of the tree of `tree_size` records, with the record itself so
+        the verifier can recompute its hash."""
+        with self.lock:
+            count = self._log_size()
+            size = tree_size or count
+            if not 1 <= seq <= size <= count:
+                raise GatewayError("NOT_IN_LOG", 404)
+            row = self.db.execute("SELECT seq, event_id, at, kind, transaction_id, body, prev_hash, hash FROM audit_events"
+                                  " WHERE seq=?", (seq,)).fetchone()
+            if row is None:
+                raise GatewayError("NOT_IN_LOG", 404)
+            proof = merkle.inclusion_proof(seq - 1, self._leaves(size))
+            return {"leaf_index": seq - 1, "tree_size": size, "proof": [p.hex() for p in proof], "record": dict(row)}
+
+    def consistency(self, first, second):
+        """Proof that the tree of `first` records is a prefix of the tree of `second` records."""
+        with self.lock:
+            if not 1 <= first <= second <= self._log_size():
+                raise GatewayError("NOT_IN_LOG", 404)
+            leaves = self._leaves(second)
+            return {"first": first, "second": second, "proof": [p.hex() for p in merkle.consistency_proof(first, leaves)]}
 
     def chain_status(self):
         with self.lock:

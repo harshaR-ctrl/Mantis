@@ -205,6 +205,7 @@ mantis> run all                            every demonstration scenario
 | Act with a revoked agent | Revocation with downstream containment |
 | Split a large payment into small ones | Cumulative budget per mandate and per delegation |
 | Rewrite history in the database | SHA3-256 hash chain verification |
+| Rewrite history and re-link the whole hash chain | Merkle transparency log: a signed tree head saved outside proves (consistency + inclusion proofs) nothing was changed |
 | Tamper with a session message | AES-256-GCM authentication with session-bound AAD |
 | Man-in-the-middle swaps the gateway's ML-KEM key | Key bundle signed by the gateway's ML-DSA-65 identity; client pins the identity fingerprint |
 | Revoke an assistant without permission | Revocation must be ML-DSA-65 signed by the mandate owner (or the delegating agent, downstream only), once |
@@ -263,6 +264,5 @@ This is a local prototype. Settlement is simulated, and no real banking rails or
   learn from the owner's yes/no answers; match reasons by meaning with a small language model.
 - **For owners:** approvals on the phone, a permission builder, time and frequency limits, spending reports, and a
   short undo window for large payments.
-- **Security:** publishing the history fingerprint publicly every
-  hour, hiding the full delegation chain from the gateway, and an outside security review.
+- **Security:** publishing signed tree heads to an outside witness automatically, hiding the full delegation chain from the gateway, and an outside security review.
 - **Demo:** a hosted one-click demo, a guided tour of the three outcomes, dark mode and regional languages.

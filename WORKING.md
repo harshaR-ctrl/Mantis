@@ -61,11 +61,15 @@ identity → mandate signature → every delegation signature → intent signatu
 
 `/verify` (dry run) and `/execute` use exactly the same pipeline; only `/execute` can settle.
 
-## 5. Every decision is chained into the audit log
+## 5. Every decision is chained into the audit log, and the log is a Merkle tree
 
 - **Linking:** each event stores the **SHA3-256** hash of the event before it, so editing or deleting history breaks
   the chain.
-- **Verification:** the dashboard re-verifies the whole chain on every update and shows "Chain verified".
+- **Verification:** the dashboard re-checks the chain on every update (new records each time, everything every 5 seconds).
+- **Merkle tree:** the records are also the leaves of an RFC 6962-style Merkle tree (SHA3-256). The gateway signs its
+  root (a "tree head") with its ML-DSA-65 identity key. Anyone who saved a tree head can later prove, from outside and
+  without the database, that every record it covered is unchanged (`mantis verify-log check`), even if an insider
+  rebuilt the whole hash chain. The History tab can prove any single record in your browser.
 
 ---
 

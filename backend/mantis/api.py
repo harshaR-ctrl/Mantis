@@ -8,7 +8,7 @@ from pathlib import Path
 import threading
 import time
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from typing import Annotated, Literal
@@ -190,6 +190,19 @@ def create_app(db_path=None) -> FastAPI:
     def activity(request: Request, since: int = 0):
         """Polled by the dashboard (~1 s). Anything any client does appends an audit event, so it shows up here."""
         return gw(request).activity(since)
+
+    @app.get("/log/tree-head")
+    def log_tree_head(request: Request):
+        """A freshly signed Merkle tree head over every audit record. Save it; prove the log against it later."""
+        return gw(request).tree_head()
+
+    @app.get("/log/inclusion/{seq}")
+    def log_inclusion(seq: int, request: Request, tree_size: int | None = None):
+        return gw(request).inclusion(seq, tree_size)
+
+    @app.get("/log/consistency")
+    def log_consistency(request: Request, first: int = Query(alias="from"), second: int = Query(alias="to")):
+        return gw(request).consistency(first, second)
 
     @app.get("/events")
     async def events(request: Request, since: int = 0, max_events: int = 0):
