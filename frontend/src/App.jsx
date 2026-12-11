@@ -41,6 +41,7 @@ const REASONS = {
   PURPOSE_DRIFT: 'The reason for paying does not match what the owner approved.',
   BUDGET_SPLITTING_SUSPECTED: 'Many small payments in a row — may be a big payment cut into pieces.',
   LARGE_SHARE_OF_BUDGET: 'Uses most of the budget in one go.',
+  UNUSUAL_AMOUNT_FOR_TIME: 'This amount is unusual for this time of day, compared with 284,807 real card payments.',
   ANOMALOUS_PATTERN: 'Unusual compared with normal payments.',
   AUTHORITY_CITATION_MISMATCH: "The payment points at the wrong part of the owner's permission.",
   REVOCATION_SIGNATURE_INVALID: "The block request was not signed by who it claims.",
@@ -346,6 +347,7 @@ function Overview({ info, bench, model, activity, latest, onOpen }) {
           <p className="muted small">{model.split} Result on the test set: spotted <b>{Math.round(model.metrics.test.recall * 100)}%</b> of unusual payments, false alarm on <b>{Math.round(model.metrics.test.false_positive_rate * 1000) / 10}%</b> of normal ones.</p>
         </section>
       )}
+      {model?.real_data && <RealData real={model.real_data} />}
     </>
   )
 }
@@ -474,9 +476,11 @@ function Primitives({ info, model, ops, chain }) {
     ['Secret tunnel', k.algorithm, 'Creates a secret key so the message travels hidden.', `${ops?.ml_kem_decaps ?? 0} tunnels`],
     ['Message lock', a.algorithm, 'Locks the message with that secret key.', `${ops?.aes_gcm_open ?? 0} opened`],
     ['Fingerprint', h.algorithm, 'Links every record to the one before, so history cannot be edited.', `${chain?.count ?? 0} records`],
-    ...(model ? [['AI checker', `${model.algorithm} · ${model.source === 'trained' ? 'trained model' : 'built-in model'}`,
-      `Learned from ${model.examples.train.toLocaleString('en-IN')} normal payments. In testing it spotted ${Math.round(model.metrics.test.recall * 100)}% of unusual ones. It can only put a payment on hold, never approve it.`,
-      `${Math.round(model.metrics.test.false_positive_rate * 1000) / 10}% false alarms`]] : []),
+    ...(model ? [['AI checker', `${model.algorithm} · ${model.source === 'trained' ? 'signed, trained model' : 'built-in model'}`,
+      `Two models. One learned repeat-payment patterns from ${model.examples.train.toLocaleString('en-IN')} made-up payments. `
+      + (model.real_data ? `One learned normal amounts and times of day from ${model.real_data.dataset.rows.toLocaleString('en-IN')} real card payments. ` : '')
+      + 'It can only put a payment on hold, never approve it.',
+      model.real_data ? `${Math.round(model.real_data.metrics.test.recall * 100)}% of real frauds caught` : `${Math.round(model.metrics.test.false_positive_rate * 1000) / 10}% false alarms`]] : []),
   ]
   return (
     <div className="table-wrap flat"><table className="denominations">
@@ -485,6 +489,26 @@ function Primitives({ info, model, ops, chain }) {
         <tr key={name}><td data-label="Tool"><b className="denom">{name}</b><br /><span className="muted small">{algo}</span></td><td data-label="What it does" className="wrap">{uses}</td><td data-label="Used so far" className="num">{count}</td></tr>
       ))}</tbody>
     </table></div>
+  )
+}
+
+function RealData({ real }) {
+  const t = real.metrics.test
+  return (
+    <section className="note" aria-labelledby="real-data">
+      <div className="note-head"><h2 id="real-data">Trained on real payments</h2><span className="muted small">{real.dataset.name} · {real.dataset.license}</span></div>
+      <section className="kpis" aria-label="Real-data model results">
+        <p className="kpi-intro">{real.dataset.looks_like} The AI learned what <b>normal amounts at each time of day</b> look like, then was tested on payments it had never seen.</p>
+        <div className="kpi-row">
+          <div className="kpi note"><span className="kpi-value tnum">{real.dataset.rows.toLocaleString('en-IN')}</span><span className="kpi-label">real card payments</span></div>
+          <div className="kpi warning"><span className="kpi-value tnum">{real.dataset.frauds.toLocaleString('en-IN')}</span><span className="kpi-label">of them were fraud</span></div>
+          <div className="kpi good"><span className="kpi-value tnum">{Math.round(t.recall * 1000) / 10}%</span><span className="kpi-label">of unseen frauds caught</span></div>
+          <div className="kpi critical"><span className="kpi-value tnum">{Math.round(t.false_positive_rate * 1000) / 10}%</span><span className="kpi-label">false alarms on normal payments</span></div>
+          <div className="kpi note"><span className="kpi-value tnum">{t.lift}×</span><span className="kpi-label">better than guessing</span></div>
+        </div>
+      </section>
+      <p className="muted small">Amount and time of day alone can't spot most fraud, so the AI only <b>holds</b> a payment for the owner; signatures and rules decide. {real.split} Rupees are converted at ₹{real.inr_per_eur} per euro. Data: {real.dataset.credit}.</p>
+    </section>
   )
 }
 
@@ -544,7 +568,8 @@ function Pipeline({ result }) {
                   <li>Reason matches the permission: <b>{sig.purpose_similarity_pct}%</b></li>
                   <li>Share of the budget: <b>{sig.budget_share_pct}%</b></li>
                   <li>Other payments in the last 10 min: <b>{sig.recent_transactions}</b></li>
-                  <li>Trained model's score: <b>{sig.model_anomaly}</b> / 100</li>
+                  <li>Repeat-payment model's score: <b>{sig.model_anomaly}</b> / 100</li>
+                  {sig.amount_time_anomaly != null && <li>Real-data model's score (€{Math.round(sig.amount_eur).toLocaleString('en-IN')} at {String(sig.hour).padStart(2, '0')}:00, compared with real card payments): <b>{sig.amount_time_anomaly}</b> / 100</li>}
                 </ul>
               </div>
             )}

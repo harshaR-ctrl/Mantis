@@ -9,6 +9,12 @@ the gateway loads a model only if its manifest verifies under that pinned key.
 The forest learns only from normal payments (it is unsupervised). Labelled unusual payments
 are used to choose its tree size and score cut-off on a validation split and to report results on a test split.
 Features, in order: [share of the mandate budget, earlier payments in 10 min, minutes since last].
+
+A second Isolation Forest learns from REAL payments: the ULB "Credit Card Fraud Detection" dataset (284,807 European
+card payments over two days in September 2013, 492 frauds; Worldline and the Machine Learning Group of ULB;
+Open Database License). It has no account ids, so it can only teach what is unusual about a payment's amount and
+time of day. Rupees are converted at a fixed INR_PER_EUR. `python -m mantis.train` downloads the file if missing
+and checks its SHA3-256 fingerprint.
 """
 import copy
 import functools
@@ -34,6 +40,13 @@ FEATURES = ["budget_share", "recent_transactions", "minutes_since_last"]
 SAMPLE_CHOICES = (256, 512, 1024, 2000)  # trees see more normal data -> sharper edge
 SEED = 7
 MAX_FALSE_FLAGS = 0.03
+
+ULB_PATH = Path(os.environ.get("MANTIS_ULB_PATH", BACKEND / "data" / "ulb" / "creditcard.csv"))
+ULB_URL = "https://zenodo.org/records/7395559/files/creditcard.csv?download=1"
+ULB_SHA3 = "0e589d777145124dfd74b3ec1cc1d0caac4246185cedece3db70e7b38c19c075"
+REAL_FEATURES = ["log_amount_eur", "hour_sin", "hour_cos"]
+REAL_SAMPLE_CHOICES = (256, 1024, 4096)
+INR_PER_EUR = 90.0  # shortcut: fixed rate; the real data is in euros
 
 
 def normal_payments(n, rng):
@@ -122,27 +135,129 @@ def _fit(threshold, seed):
     return forest, info
 
 
+# ---------- the real-data model: amount and time of day, learned from the ULB card payments ----------
+def real_features(amount_eur, hour):
+    """Hour as a position on a clock, so 23:00 and 00:00 are neighbours."""
+    amount_eur, hour = np.asarray(amount_eur, dtype=float), np.asarray(hour, dtype=float)
+    angle = 2 * np.pi * hour / 24
+    return np.column_stack([np.log1p(amount_eur), np.sin(angle), np.cos(angle)])
+
+
+def load_ulb(path):
+    """(seconds since the first payment, amount in EUR, fraud label) from the ULB CSV. Only those columns are read."""
+    import csv
+    with open(path, newline="", encoding="utf-8") as f:
+        reader = csv.reader(f)
+        header = [h.strip('"') for h in next(reader)]
+        if not {"Time", "Amount", "Class"} <= set(header):
+            raise ValueError(f"{path} is not the ULB credit-card file (needs Time, Amount and Class columns)")
+        ti, ai, ci = header.index("Time"), header.index("Amount"), header.index("Class")
+        rows = np.array([(float(r[ti]), float(r[ai]), float(r[ci].strip('"'))) for r in reader])
+    if not np.isfinite(rows).all() or not set(np.unique(rows[:, 2])) <= {0.0, 1.0}:
+        raise ValueError(f"{path} has non-numeric values or labels other than 0/1")
+    return rows[:, 0], rows[:, 1], rows[:, 2].astype(int)
+
+
+def real_points(forest, amount_eur, hour, cut, threshold=60):
+    return np.clip(threshold + (-forest.decision_function(real_features(amount_eur, hour)) - cut) * 250, 0, 100)
+
+
+@functools.lru_cache(maxsize=2)
+def _fit_real(path, size, threshold, seed):
+    t, amount, label = load_ulb(path)
+    hour = (t / 3600) % 24  # the file starts at midnight: its quietest hours are 1-6
+    rng = np.random.default_rng(seed)
+    normal, fraud = np.flatnonzero(label == 0), np.flatnonzero(label == 1)
+    normal, fraud = rng.permutation(normal), rng.permutation(fraud)
+    n_tr, n_val = int(len(normal) * 0.7), int(len(normal) * 0.15)
+    tr, val_n, test_n = normal[:n_tr], normal[n_tr:n_tr + n_val], normal[n_tr + n_val:]
+    val_f, test_f = fraud[: len(fraud) // 2], fraud[len(fraud) // 2:]
+
+    def score(forest, idx, cut):
+        flagged = real_points(forest, amount[idx], hour[idx], cut, threshold) >= threshold
+        return flagged
+
+    best = None
+    for ms in REAL_SAMPLE_CHOICES:
+        forest = IsolationForest(n_estimators=200, max_samples=min(ms, len(tr)), random_state=seed).fit(real_features(amount[tr], hour[tr]))
+        cut = float(np.quantile(-forest.decision_function(real_features(amount[val_n], hour[val_n])), 1 - MAX_FALSE_FLAGS))
+        recall = score(forest, val_f, cut).mean()
+        if best is None or recall > best[2]:
+            best = (ms, forest, recall, cut)
+    ms, forest, _, cut = best
+
+    def metrics(n_idx, f_idx):
+        tp, fp = int(score(forest, f_idx, cut).sum()), int(score(forest, n_idx, cut).sum())
+        recall = tp / len(f_idx)
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        return {"recall": round(recall, 3), "precision": round(precision, 4), "false_positive_rate": round(fp / len(n_idx), 3),
+                "lift": round(recall / (fp / len(n_idx)), 1) if fp else None}
+
+    info = {
+        "algorithm": "Isolation Forest", "features": REAL_FEATURES, "max_samples": ms, "cut": round(cut, 6), "threshold": threshold,
+        "inr_per_eur": INR_PER_EUR,
+        "dataset": {"name": "Credit Card Fraud Detection (ULB)", "rows": int(len(label)), "frauds": int(label.sum()),
+                    "sha3_256": sha3_256_hex(Path(path).read_bytes()), "source": ULB_URL, "license": "Open Database License (ODbL) 1.0",
+                    "credit": "Worldline and the Machine Learning Group of Universite Libre de Bruxelles (Dal Pozzolo et al., 2015)",
+                    "looks_like": "Real European card payments over two days in September 2013. Only the amount and the time of day are used."},
+        "examples": {"train": len(tr), "validation": len(val_n) + len(val_f), "test": len(test_n) + len(test_f)},
+        "metrics": {"validation": metrics(val_n, val_f), "test": metrics(test_n, test_f)},
+        "split": "The model learns from 70% of the real normal payments. 15% of them plus half the frauds pick its settings; "
+                 "the other 15% plus the other half of the frauds give the scores shown.",
+    }
+    return forest, info
+
+
+def fit_real(path=ULB_PATH, threshold=60, seed=SEED):
+    path = Path(path)
+    forest, info = _fit_real(str(path), path.stat().st_size, threshold, seed)
+    return forest, copy.deepcopy(info)
+
+
+def download_ulb(path=ULB_PATH):
+    """Fetch the ULB file once and refuse it unless its SHA3-256 matches the known fingerprint."""
+    import httpx
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".part")
+    print(f"Downloading the ULB credit-card dataset (~150 MB) from {ULB_URL} ...", flush=True)
+    with httpx.stream("GET", ULB_URL, follow_redirects=True, timeout=120) as r:
+        r.raise_for_status()
+        with open(tmp, "wb") as f:
+            for chunk in r.iter_bytes():
+                f.write(chunk)
+    if sha3_256_hex(tmp.read_bytes()) != ULB_SHA3:
+        tmp.unlink()
+        raise ValueError("downloaded dataset does not match the expected SHA3-256 fingerprint; refusing to use it")
+    tmp.replace(path)
+
+
 def manifest_path(path):
     return Path(path).with_suffix(".manifest.json")
 
 
-def train(path=MODEL_PATH, threshold=60, key_path=KEY_PATH, pub_path=PUB_PATH):
-    """Train, save, and sign a manifest of the result. Refuses a signing key that differs from the pinned one."""
-    path, pub_path = Path(path), Path(pub_path)
+def train(path=MODEL_PATH, threshold=60, key_path=KEY_PATH, pub_path=PUB_PATH, ulb_path=ULB_PATH):
+    """Train both models, save them, and sign a manifest of the result. Refuses a signing key that differs from the
+    pinned one, and refuses to run without the real dataset."""
+    path, pub_path, ulb_path = Path(path), Path(pub_path), Path(ulb_path)
     pk, sk = keys.load_or_create(key_path)
     if pub_path.exists() and pub_path.read_text().strip() != crypto.b64e(pk):
         raise ValueError(f"the model-signing key {key_path} is not the key pinned in {pub_path}")
     pub_path.parent.mkdir(parents=True, exist_ok=True)
     pub_path.write_text(crypto.b64e(pk))  # first run pins it; later runs rewrite the same value
 
+    if not ulb_path.exists():
+        raise FileNotFoundError(f"real dataset not found at {ulb_path}; run `.\\mantis train`, which downloads it")
     forest, info = fit(threshold)
+    real_forest, info["real_data"] = fit_real(ulb_path, threshold)
     path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(forest, path, compress=3)
+    joblib.dump({"pattern": forest, "amount_time": real_forest}, path, compress=3)
     info["sha3_256"] = sha3_256_hex(path.read_bytes())
     path.with_suffix(".json").write_text(json.dumps(info, indent=2))
     manifest = {"model_file": path.name, "model_sha3_256": info["sha3_256"],
                 "info_sha3_256": sha3_256_hex(path.with_suffix(".json").read_bytes()),
                 "algorithm": info["algorithm"], "seed": info["seed"],
+                "dataset_sha3_256": info["real_data"]["dataset"]["sha3_256"],
                 "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     sig = crypto.get_backend().sign(sk, crypto.canonical_bytes(manifest), CTX_MODEL)
     manifest_path(path).write_text(json.dumps({"manifest": manifest, "signer_key_sha3": sha3_256_hex(pk),
@@ -171,13 +286,21 @@ def load(path=MODEL_PATH, pub_path=PUB_PATH):
         raise ValueError("model file fingerprint does not match the signed manifest")
     if sha3_256_hex(path.with_suffix(".json").read_bytes()) != m.get("info_sha3_256"):
         raise ValueError("model info fingerprint does not match the signed manifest")
-    return joblib.load(path), json.loads(path.with_suffix(".json").read_text())
+    models = joblib.load(path)
+    if not isinstance(models, dict) or "pattern" not in models:
+        raise ValueError("model file is from an older MANTIS version; run `.\\mantis train`")
+    return models, json.loads(path.with_suffix(".json").read_text())
 
 
 if __name__ == "__main__":
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else MODEL_PATH
+    if not ULB_PATH.exists():
+        download_ulb(ULB_PATH)
     info = train(out)
-    t = info["metrics"]["test"]
-    print(f"Trained {info['algorithm']} on {info['examples']['train']} normal payments (trees of {info['max_samples']} samples).")
-    print(f"Test set: caught {t['recall']:.0%} of unusual payments, wrongly flagged {t['false_positive_rate']:.1%} of normal ones.")
+    t, r = info["metrics"]["test"], info["real_data"]
+    print(f"Pattern model (synthetic repeat-payment data): caught {t['recall']:.0%} of unusual test payments, "
+          f"wrongly flagged {t['false_positive_rate']:.1%} of normal ones.")
+    rt = r["metrics"]["test"]
+    print(f"Real-data model ({r['dataset']['rows']:,} real card payments, amount + time of day): caught {rt['recall']:.1%} of "
+          f"held-out frauds, wrongly flagged {rt['false_positive_rate']:.1%} of normal payments ({rt['lift']}x better than chance).")
     print(f"Saved {out}, signed by the model-signing key pinned in {PUB_PATH}")

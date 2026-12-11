@@ -11,3 +11,4 @@ backend/models/
 # long-lived keys (gateway identity) and the pinned model-signing public key: created per machine
 backend/keys/
 backend/config/
+backend/data/

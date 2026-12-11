@@ -128,7 +128,7 @@ def create_app(db_path=None) -> FastAPI:
     @app.get("/risk/model")
     def risk_model(request: Request):
         info = gw(request).risk.model_info
-        keep = ("source", "signature_verified", "algorithm", "features", "examples", "metrics", "threshold", "sha3_256", "note",
+        keep = ("source", "signature_verified", "algorithm", "features", "examples", "metrics", "threshold", "sha3_256", "note", "real_data",
                 "data", "split", "generated")
         return {k: info[k] for k in keep if k in info}
 

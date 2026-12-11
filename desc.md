@@ -149,6 +149,26 @@ memory. `GET /risk/model` reports the model in use.
 These scores show the model learned the patterns described above, not that it would catch real fraud: the unusual
 examples were designed by hand and are easy to separate.
 
+**Real-world data.** A second Isolation Forest is trained on the **ULB "Credit Card Fraud Detection" dataset**: 284,807
+real European card payments over two days in September 2013, of which 492 are fraud (Worldline and the Machine Learning
+Group of Université Libre de Bruxelles; Open Database License). `.\mantis train` downloads it from Zenodo (~150 MB)
+and refuses it unless its SHA3-256 fingerprint matches. The data has no account IDs and its other columns are
+anonymised, so the model uses only what MANTIS can also measure: **the amount and the time of day** (hour as a position
+on a clock). Rupees are converted at a fixed ₹90 per euro.
+
+| Split | Normal payments | Frauds | Used for |
+|---|---|---|---|
+| Training | 199,020 | 0 | learning what normal amounts at each hour look like |
+| Validation | 42,647 | 246 | picking the tree size and the cut-off (at most 3% false alarms) |
+| Test | 42,648 | 246 | the result below |
+
+**Result on unseen real payments: 19.1% of frauds caught, 2.9% false alarms on normal payments, 6.7× better than
+guessing.** It learned two real patterns: tiny "card test" charges, and large payments in the early hours. Amount and
+time alone cannot spot most fraud, which is why the AI checker only puts payments **on hold** and never decides alone.
+
+Because the result depends on the hour, `MANTIS_RISK_HOUR` can pin it; the tests pin 14:00 so they give the same result
+at any time. A large payment at 3 a.m. may go on hold in a live demo.
+
 ## Terminal simulator
 
 A separate command-line client acts as the human and the agents. It holds its own post-quantum keys in a local
@@ -215,7 +235,9 @@ This is a local prototype. Settlement is simulated, and no real banking rails or
   present at that very first `setup` would be pinned instead; compare the fingerprint `mantis start` prints.
 - **Model pin:** the first `mantis train` on a machine pins its model-signing key. Anyone who can write both the model
   files and `backend/config/model_signing.pub` can replace the pin.
-- **AI model:** trained on synthetic data; it is a demo signal, not a fraud model.
+- **AI model:** the repeat-payment model is trained on synthetic data. The amount-and-time model uses real 2013
+  European card payments, a different market from business purchases in India, and catches 19% of real fraud on its
+  own. Both are demo signals, not a fraud system.
 - **Classical fallback:** signatures are post-quantum only; hybrid (post-quantum plus classical) is not built yet.
 
 ## Future work
