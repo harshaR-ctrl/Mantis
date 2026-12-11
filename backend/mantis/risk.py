@@ -45,20 +45,35 @@ class RiskEngine:
         m = vec.transform([authorized, requested])
         return float(cosine_similarity(m[0], m[1])[0, 0])
 
+    def _forest_points(self, name, forest, x, cut):
+        """(score points, SHAP values or None). With an explainer, one pass gives both: the score comes from the
+        explained average path length, which equals the forest's own (see test_scoring_from_shap_path_lengths)."""
+        from . import train
+        if self.explainers:
+            try:
+                sv = self.explainers[name](x)
+                return float(train.points_from_path_length(forest, sv.base_values + sv.values.sum(axis=1), cut, self.threshold)[0]), sv.values[0]
+            except Exception as e:  # never let the explanation path change availability
+                logging.getLogger("mantis").warning("SHAP scoring failed (%s); scoring without it", e)
+        score = forest.decision_function(x)
+        return float(np.clip(self.threshold + (-score[0] - cut) * 250, 0, 100)), None
+
     def assess(self, *, amount, budget, authorized_purpose, purpose, recent_count, minutes_since_last, hour=None):
+        from . import train
         share = amount / budget if budget else 1.0
         gap = min(minutes_since_last if minutes_since_last is not None else 1440, 1440)
-        from .train import real_points as train_real_points, risk_points
-        model_points = float(risk_points(self.forest, [[share, recent_count, gap]], self.model_info["cut"], self.threshold)[0])
+        model_points, sv_pattern = self._forest_points("pattern", self.forest, np.array([[share, recent_count, gap]], dtype=float),
+                                                      self.model_info["cut"])
         similarity = self.purpose_similarity(authorized_purpose, purpose)
 
         parts = {"model_anomaly": int(model_points)}
-        reasons, extra = [], {}
+        reasons, extra, sv_real = [], {}, None
         if self.amount_forest is not None:
             real = self.model_info["real_data"]
             hour = risk_hour() if hour is None else hour
             amount_eur = amount / 100 / real["inr_per_eur"]
-            parts["amount_time_anomaly"] = int(train_real_points(self.amount_forest, [amount_eur], [hour], real["cut"], self.threshold)[0])
+            points, sv_real = self._forest_points("amount_time", self.amount_forest, train.real_features([amount_eur], [hour]), real["cut"])
+            parts["amount_time_anomaly"] = int(points)
             extra = {"hour": int(hour), "amount_eur": round(amount_eur, 2)}
             if parts["amount_time_anomaly"] >= self.threshold:
                 reasons.append("UNUSUAL_AMOUNT_FOR_TIME")
@@ -74,7 +89,7 @@ class RiskEngine:
         if parts["model_anomaly"] >= self.threshold:
             reasons.append("ANOMALOUS_PATTERN")
         score = min(100, max(parts.values()))
-        explanation = self._explain(share, recent_count, minutes_since_last, gap, amount, parts, extra) if self.explainers else None
+        explanation = self._explain(sv_pattern, sv_real, share, recent_count, minutes_since_last, amount, parts, extra) if sv_pattern is not None else None
         return {
             "score": score,
             "reasons": reasons,
@@ -83,23 +98,18 @@ class RiskEngine:
             "explanation": explanation,
         }
 
-    def _explain(self, share, recent_count, minutes_since_last, gap, amount, parts, extra):
+    @staticmethod
+    def _explain(sv_pattern, sv_real, share, recent_count, minutes_since_last, amount, parts, extra):
         """SHAP values for each model's score, in plain words. Display only: a failure here never changes a decision."""
         from . import train
-        try:
-            out = []
-            push = train.grouped_push(self.explainers["pattern"](np.array([[share, recent_count, gap]], dtype=float)).values[0], train.PATTERN_GROUPS)
-            shown = {"Share of the budget": f"{share * 100:.0f}%", "Other payments in the last 10 minutes": str(recent_count),
-                     "Time since the last payment": "none in the last day" if minutes_since_last is None else f"{minutes_since_last:.0f} min"}
-            out.append({"model": "repeat-payment model", "score": parts["model_anomaly"],
-                        "factors": [{"feature": k, "value": shown[k], "push": push[k]} for k in train.PATTERN_GROUPS]})
-            if self.amount_forest is not None and "amount_eur" in extra:
-                x = train.real_features([extra["amount_eur"]], [extra["hour"]])
-                push = train.grouped_push(self.explainers["amount_time"](x).values[0], train.REAL_GROUPS)
-                shown = {"Amount": f"€{extra['amount_eur']:,.0f} (₹{amount / 100:,.0f})", "Time of day": f"{extra['hour']:02d}:00"}
-                out.append({"model": "real-data model", "score": parts["amount_time_anomaly"],
-                            "factors": [{"feature": k, "value": shown[k], "push": push[k]} for k in train.REAL_GROUPS]})
-            return {"method": "SHAP (TreeExplainer): each input's share of the push toward unusual (+) or normal (-)", "models": out}
-        except Exception as e:  # advisory display only
-            logging.getLogger("mantis").warning("SHAP explanation failed: %s", e)
-            return None
+        push = train.grouped_push(sv_pattern, train.PATTERN_GROUPS)
+        shown = {"Share of the budget": f"{share * 100:.0f}%", "Other payments in the last 10 minutes": str(recent_count),
+                 "Time since the last payment": "none in the last day" if minutes_since_last is None else f"{minutes_since_last:.0f} min"}
+        out = [{"model": "repeat-payment model", "score": parts["model_anomaly"],
+                "factors": [{"feature": k, "value": shown[k], "push": push[k]} for k in train.PATTERN_GROUPS]}]
+        if sv_real is not None:
+            push = train.grouped_push(sv_real, train.REAL_GROUPS)
+            shown = {"Amount": f"€{extra['amount_eur']:,.0f} (₹{amount / 100:,.0f})", "Time of day": f"{extra['hour']:02d}:00"}
+            out.append({"model": "real-data model", "score": parts["amount_time_anomaly"],
+                        "factors": [{"feature": k, "value": shown[k], "push": push[k]} for k in train.REAL_GROUPS]})
+        return {"method": "SHAP (TreeExplainer): each input's share of the push toward unusual (+) or normal (-)", "models": out}

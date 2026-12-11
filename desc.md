@@ -217,7 +217,7 @@ mantis> run all                            every demonstration scenario
 - **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), SHAP, joblib
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
 - **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
-- **Tests:** 115 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
+- **Tests:** 117 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
   scenario, the dashboard's demo endpoints and the model training
 
 ## Running it (Windows)

@@ -58,3 +58,10 @@ def test_chain_status_stays_correct_while_verifying_incrementally(tmp_path):
     gw.audit_full_check_seconds = 0  # a full check catches an edit deep in the past
     chain = gw.activity(since=0)["chain"]
     assert chain["valid"] is False and chain["broken_at"] == 1
+
+
+def test_parallel_workers_run_the_same_seeded_stories(client, capsys):
+    def titles(workers):
+        assert cli.main(["simulate", "--count", "8", "--seed", "9", "--rate", "0", "--workers", str(workers)], http=client) == 0
+        return sorted(line.split("Rs")[0][16:].strip() for line in capsys.readouterr().out.splitlines() if " -> " in line)
+    assert titles(1) == titles(4)

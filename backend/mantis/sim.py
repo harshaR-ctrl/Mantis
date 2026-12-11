@@ -122,10 +122,15 @@ class World:
         w.procurement = w.add_agent("procurement-agent")
         w.payments = w.add_agent("payments-agent")
         w.research = w.add_agent("research-agent")
-        w.mandate = w.new_mandate()
-        w.d_pay = w.delegate(w.procurement, w.payments, actions=["purchase"], budget=30_000 * INR)
-        w.d_research = w.delegate(w.procurement, w.research, actions=["compare"], budget=0)
-        return w
+        return w.renew()
+
+    def renew(self):
+        """A fresh signed mandate and delegations for the same people. Budgets, repeat-payment checks and revocations
+        are all per mandate, so a renewed world starts clean without new identities (3 signatures instead of 7)."""
+        self.mandate = self.new_mandate()
+        self.d_pay = self.delegate(self.procurement, self.payments, actions=["purchase"], budget=30_000 * INR)
+        self.d_research = self.delegate(self.procurement, self.research, actions=["compare"], budget=0)
+        return self
 
     def add_principal(self, pid, kind):
         p = Principal.new(pid + self.suffix, kind)

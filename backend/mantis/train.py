@@ -237,12 +237,22 @@ def download_ulb(path=ULB_PATH):
 
 
 # ---------- SHAP explanations ----------
+def _avg_path(n):
+    """Average path length of an unsuccessful search in a binary tree of n points (Liu et al., 2008)."""
+    return 2 * (np.log(n - 1) + np.euler_gamma) - 2 * (n - 1) / n
+
+
 def expected_path_length(forest, X):
     """What SHAP's TreeExplainer explains for an Isolation Forest: the average depth at which a payment is isolated.
     Shorter means more unusual, so a negative SHAP value pushes toward unusual."""
-    n = forest.max_samples_
-    c = 2 * (np.log(n - 1) + np.euler_gamma) - 2 * (n - 1) / n
-    return -c * np.log2(-forest.score_samples(X))
+    return -_avg_path(forest.max_samples_) * np.log2(-forest.score_samples(X))
+
+
+def points_from_path_length(forest, path_length, cut, threshold=60):
+    """risk_points() computed from an average path length (e.g. SHAP's base value + contributions), without
+    walking the forest again: score_samples = -2^(-E[h]/c(n)), decision = score_samples - offset_."""
+    decision = -np.power(2.0, -np.asarray(path_length, dtype=float) / _avg_path(forest.max_samples_)) - forest.offset_
+    return np.clip(threshold + (-decision - cut) * 250, 0, 100)
 
 
 def build_explainers(models):

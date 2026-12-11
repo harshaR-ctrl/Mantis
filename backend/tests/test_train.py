@@ -169,3 +169,11 @@ def test_a_model_file_without_explainers_still_scores(signed_model):
     result = _engine(signed_model[0]).assess(amount=200_000, budget=5_000_000, authorized_purpose="a", purpose="a",
                                              recent_count=0, minutes_since_last=None, hour=14)
     assert result["explanation"] is None and result["score"] is not None
+
+
+def test_scoring_from_shap_path_lengths_matches_the_forest(explained):
+    engine, info = explained
+    x = np.array([[0.9, 5, 0.5], [0.1, 0, 1440.0], [0.5, 1, 3.0]])
+    sv = engine.explainers["pattern"](x)
+    fast = train.points_from_path_length(engine.forest, sv.base_values + sv.values.sum(axis=1), info["cut"])
+    assert np.allclose(fast, train.risk_points(engine.forest, x, info["cut"]), atol=0.05)

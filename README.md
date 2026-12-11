@@ -37,6 +37,7 @@ In a second terminal, **one command fills the dashboard with live traffic**:
 ```powershell
 .\mantis simulate                    # everyday payments + attacks + held payments until Ctrl+C
 .\mantis simulate --count 50 --seed 1 # a fixed, repeatable run of 50
+.\mantis simulate --rate 5            # faster: about 8/s is sustainable with 4 worker processes
 ```
 
 Each line shows the verdict and reason; the dashboard receives every result over server-sent events (`/events`)
@@ -63,7 +64,7 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 115 tests
+../.venv/Scripts/python -m pytest -q                                  # 117 tests
 ../.venv/Scripts/python -m mantis.train                               # train + sign the risk model (~/.mantis key)
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 

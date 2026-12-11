@@ -13,6 +13,7 @@ import os
 import random
 import shlex
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -196,35 +197,76 @@ def cmd_revoke(gw, args):
 WORDS = {"ALLOW": "ACCEPTED", "CHALLENGE": "ON HOLD", "BLOCK": "REJECTED", "REVOKE": "REJECTED"}
 
 
+_WORKER = {}  # per worker thread/process: its gateway client and reusable simulated people
+
+
+def _story_line(n, name, seed, gw=None):
+    """Run story `n` and return (verdict word, printable line). Used by both thread and process workers."""
+    gw = gw or _WORKER["gw"]
+    key = (id(gw), threading.get_ident())
+    title = traffic.STORIES[name]["title"]
+    rng = random.Random(f"{seed}-{n}") if seed is not None else random.Random()
+    try:
+        world = _WORKER.get(key)
+        if world is None:
+            world = _WORKER[key] = World.create(gw, "sim")
+        r = traffic.run_story(gw, name, rng, world=world)
+    except (GatewayError, GatewayIdentityError) as e:
+        return "ERROR", f"{n:>5}  {'ERROR':<9} {title:<32} {getattr(e, 'code', e)}"
+    d = r.get("decision", "-")
+    it = r.get("intent") or {}
+    return WORDS.get(d, d), (f"{n:>5}  {_paint(f'{WORDS.get(d, d):<9}', d)} {title:<32} Rs {it.get('amount', 0) // INR:>7,} -> "
+                             f"{it.get('beneficiary', '-'):<9} {(r.get('reason_codes') or [''])[0]}")
+
+
+def _process_init(url):
+    _WORKER["gw"] = HttpGateway(url)
+
+
 def cmd_simulate(gw, args):
-    """Live traffic: a seeded mix of everyday payments, attacks and suspicious requests, each in a fresh world.
-    Every result appears on the dashboard as it happens. Ctrl+C stops it."""
+    """Live traffic: a seeded mix of everyday payments, attacks and suspicious requests. Each story gets a freshly
+    signed mandate, so verdicts never depend on earlier stories. Against a real gateway the workers are separate
+    processes (ML-DSA signing holds Python's GIL, so threads would not run in parallel). Ctrl+C stops it."""
+    from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+    workers = max(1, args.workers)
+    _WORKER.clear()  # thread workers: never reuse people bound to an earlier run's client
     rng = random.Random(args.seed)
-    counts, n = Counter(), 0
+    counts, out_lock = Counter(), threading.Lock()
+    in_flight = threading.BoundedSemaphore(workers * 2)
+    use_processes = args.http is None and workers > 1  # an injected client (tests) can't cross processes
+    pool = (ProcessPoolExecutor(workers, initializer=_process_init, initargs=(args.url,)) if use_processes
+            else ThreadPoolExecutor(workers))
+
+    def done(fut):
+        in_flight.release()
+        try:
+            word, line = fut.result()
+        except Exception as e:  # a worker crashed: report it, keep going
+            word, line = "ERROR", f"  worker error: {e}"
+        with out_lock:
+            counts[word] += 1
+            print(line, flush=True)
+
     print(f"Simulating {'until Ctrl+C' if not args.count else f'{args.count} transactions'} at "
-          f"{'full speed' if not args.rate else f'{args.rate:g}/s'} against {args.url}  (dashboard: {args.url}/#proof)")
+          f"{'full speed' if not args.rate else f'{args.rate:g}/s'} with {workers} {'processes' if use_processes else 'threads'}"
+          f" against {args.url}  (dashboard: {args.url}/#proof)")
+    n, stopped = 0, False
     try:
         while not args.count or n < args.count:
-            started, name = time.perf_counter(), traffic.pick(rng)
+            started = time.perf_counter()
             n += 1
-            title = traffic.STORIES[name]["title"]
-            try:
-                r = traffic.run_story(gw, name, rng)
-            except (GatewayError, GatewayIdentityError) as e:
-                counts["ERROR"] += 1
-                print(f"{n:>5}  {'ERROR':<9} {title:<32} {getattr(e, 'code', e)}")
-                continue
-            d = r.get("decision", "-")
-            counts[WORDS.get(d, d)] += 1
-            it = r.get("intent") or {}
-            reason = (r.get("reason_codes") or [""])[0]
-            print(f"{n:>5}  {_paint(f'{WORDS.get(d, d):<9}', d)} {title:<32} Rs {it.get('amount', 0) // INR:>7,} -> "
-                  f"{it.get('beneficiary', '-'):<9} {reason}", flush=True)
+            in_flight.acquire()
+            fut = pool.submit(_story_line, n, traffic.pick(rng), args.seed) if use_processes else \
+                pool.submit(_story_line, n, traffic.pick(rng), args.seed, gw)
+            fut.add_done_callback(done)
             if args.rate:
                 time.sleep(max(0.0, 1 / args.rate - (time.perf_counter() - started)))
     except KeyboardInterrupt:
-        print()
-    print(f"\n{n} transactions: " + ", ".join(f"{v} {k.lower()}" for k, v in counts.most_common()))
+        stopped = True
+        print("\nstopping: finishing the transactions already started...")
+    pool.shutdown(wait=True, cancel_futures=stopped)  # a normal finish runs everything that was queued
+    total = sum(counts.values())
+    print(f"\n{total} transactions: " + ", ".join(f"{v} {k.lower()}" for k, v in counts.most_common()))
 
 
 def cmd_mitm(gw, args):
@@ -294,6 +336,8 @@ def build_parser():
     sm.add_argument("--rate", type=float, default=2.0, help="transactions per second (0 = as fast as possible)")
     sm.add_argument("--count", type=int, default=0, help="stop after this many (0 = until Ctrl+C)")
     sm.add_argument("--seed", type=int, default=None, help="repeat the exact same sequence")
+    sm.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1),
+                    help="parallel signers (processes; 1 = strictly one after another)")
     return p
 
 
@@ -333,6 +377,7 @@ def main(argv=None, http=None):
               "  python -m uvicorn mantis.api:create_app --factory --port 8000", file=sys.stderr)
         return 2
     try:
+        args.http = http
         COMMANDS[args.cmd](gw, args)
         return 0
     except FileNotFoundError:

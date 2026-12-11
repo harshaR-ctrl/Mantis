@@ -85,6 +85,7 @@ def pick(rng: random.Random) -> str:
     return rng.choices(names, weights=[STORIES[n]["weight"] for n in names])[0]
 
 
-def run_story(gw, name, rng: random.Random, tag="sim"):
-    """Run one story in a fresh world on `gw` (in-process Gateway or client.HttpGateway); return the final result."""
-    return STORIES[name]["run"](World.create(gw, tag), rng)
+def run_story(gw, name, rng: random.Random, tag="sim", world=None):
+    """Run one story on `gw` (in-process Gateway or client.HttpGateway) and return the final result. With `world`,
+    its people are reused under a freshly signed mandate; otherwise a whole new world is created."""
+    return STORIES[name]["run"](world.renew() if world else World.create(gw, tag), rng)
