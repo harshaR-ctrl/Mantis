@@ -23,7 +23,26 @@ The crypto adapter picks a backend from `MANTIS_CRYPTO_BACKEND`:
 
 The test suite asserts that the real backend is in use, and checks FIPS key and signature sizes (1952 / 3309 / 1088 bytes).
 
-## Run it
+## Quick start (Windows)
+
+From the project folder, in PowerShell or cmd:
+
+```powershell
+.\mantis setup        # first time only: Python env, packages, dashboard build
+.\mantis start        # gateway + dashboard; opens http://127.0.0.1:8000
+```
+
+In a second terminal:
+
+```powershell
+.\mantis sim          # interactive prompt; type setup, pay 25000, replay, run all, ...
+.\mantis sim pay 25000 --tamper-to Vendor-B     # or one-shot commands
+```
+
+Other commands: `.\mantis demo` (text demo, no server), `.\mantis test`, `.\mantis reset` (wipe the local DB
+and wallet), and `.\mantis help`. Use `$env:MANTIS_PORT=8001` for another port.
+
+## Run it manually
 
 Requires Python 3.11+ and Node 18+.
 

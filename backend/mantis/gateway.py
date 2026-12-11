@@ -40,6 +40,7 @@ STAGES = ("identity", "mandate_signature", "delegation_chain", "intent_signature
 COMMITTED = ("SETTLED", "PENDING_REVIEW")  # amounts that count against budgets
 VELOCITY_WINDOW = timedelta(minutes=10)
 SESSION_TTL = timedelta(minutes=30)
+TIMELINE_WINDOW = timedelta(minutes=15)  # dashboard's per-minute decision chart
 CLOCK_SKEW = timedelta(minutes=5)
 
 
@@ -474,8 +475,13 @@ class Gateway:
                       for r in self.db.execute("SELECT * FROM audit_events ORDER BY seq DESC LIMIT ?", (limit,))]
             decisions = dict(self.db.execute("SELECT decision, COUNT(*) FROM transactions WHERE mode='execute' GROUP BY decision").fetchall())
             amount, count = self.db.execute("SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM settlements").fetchone()
+            pending = self.db.execute("SELECT COUNT(*) FROM transactions WHERE state='PENDING_REVIEW'").fetchone()[0]
+            timeline = [{"minute": m, "decision": d, "count": n} for m, d, n in self.db.execute(
+                "SELECT substr(created_at, 1, 16), decision, COUNT(*) FROM transactions WHERE mode='execute' AND created_at >= ?"
+                " GROUP BY 1, 2 ORDER BY 1", (ts(now_utc() - TIMELINE_WINDOW),))]
             return {"seq": seq, "changed": True, "chain": audit.verify(self.db), "events": events,
-                    "stats": {"decisions": decisions, "settled_amount": amount, "settlements": count}}
+                    "stats": {"decisions": decisions, "settled_amount": amount, "settlements": count,
+                              "pending_review": pending, "timeline": timeline}}
 
     def mandate_view(self, mandate_id, extra_agents=()):
         """One mandate's authority graph: its delegations (with revocation state) and the principals involved."""

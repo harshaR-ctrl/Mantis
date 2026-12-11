@@ -104,6 +104,8 @@ def test_activity_reports_changes_only_when_the_audit_trail_grows(client):
     ev = next(e for e in after["events"] if e["kind"] == "execute")
     assert ev["body"]["decision"] == "ALLOW" and ev["body"]["channel"] == "ML-KEM-768 + AES-256-GCM"
     assert after["stats"]["decisions"]["ALLOW"] >= 1 and after["stats"]["settled_amount"] == 25_000 * INR
+    assert after["stats"]["pending_review"] == 0
+    assert {"minute", "decision", "count"} <= set(after["stats"]["timeline"][0]) and after["stats"]["timeline"][-1]["decision"] == "ALLOW"
     view = client.get(f"/mandates/{ev['body']['mandate_id']}/view").json()
     assert {p["id"].split(".")[0] for p in view["principals"]} == {"human-001", "procurement-agent", "payments-agent", "research-agent"}
     assert len(view["delegations"]) == 2
