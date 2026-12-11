@@ -64,7 +64,7 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 206 tests
+../.venv/Scripts/python -m pytest -q                                  # 210 tests
 ../.venv/Scripts/python -m mantis.train                               # train + sign the risk model (~/.mantis key)
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 
@@ -108,6 +108,26 @@ identity fingerprint in it; every later session checks the gateway's signed ML-K
 to connect on any mismatch.
 
 For frontend development, run `npm run dev` in `frontend/` while uvicorn is running. Vite proxies `/api` to port 8000.
+
+## MANTIS as an MCP server
+
+`.\mantis mcp` (or `python -m mantis_mcp` in `backend/`) serves four tools over stdio: `mantis_verify` (dry run),
+`mantis_pay` (signs with the wallet's payments assistant and sends over a pinned ML-KEM-768 session), `mantis_status`
+and `mantis_budget`. It acts as one assistant from the simulator wallet (run `mantis sim setup` first) and erases the
+owner's and other assistants' secret keys from memory as soon as the wallet is read. Example client configuration:
+
+```json
+{
+  "mcpServers": {
+    "mantis": {
+      "command": "C:\\path\\to\\Mantis\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "mantis_mcp"],
+      "cwd": "C:\\path\\to\\Mantis\\backend",
+      "env": {"MANTIS_URL": "http://127.0.0.1:8000", "MANTIS_WALLET": ".mantis-wallet.json"}
+    }
+  }
+}
+```
 
 ## Layout
 

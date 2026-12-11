@@ -236,8 +236,11 @@ cryptography.
 
 - **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), SHAP, joblib
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
-- **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
-- **Tests:** 206 pytest tests (including Hypothesis property tests) that run against the real post-quantum backend, covering every acceptance criterion,
+- **Frontend:** React, React Flow, Vite, `@noble/hashes` (SHA3 for in-browser Merkle proofs); self-hosted Libre Franklin and JetBrains Mono
+- **Integrations:** an MCP server (`mantis mcp`, MCP Python SDK 2.x) so any MCP-capable agent can pay through MANTIS; an
+  AP2-shaped export; a prompt-injection demo with a scripted, Ollama or Claude (Anthropic SDK, optional) assistant
+- **Tooling:** Hypothesis property tests, `mantis bench`, `mantis verify-log`, `docs/THREAT_MODEL.md`
+- **Tests:** 210 pytest tests (including Hypothesis property tests) that run against the real post-quantum backend, covering every acceptance criterion,
   scenario, the dashboard's demo endpoints and the model training
 
 ## Running it (Windows)

@@ -196,6 +196,10 @@ def create_app(db_path=None) -> FastAPI:
         """Polled by the dashboard (~1 s). Anything any client does appends an audit event, so it shows up here."""
         return gw(request).activity(since)
 
+    @app.get("/budget/{mandate_id}")
+    def budget(mandate_id: str, request: Request, delegation: str | None = None):
+        return gw(request).budget(mandate_id, delegation)
+
     @app.get("/ap2/export/{transaction_id}")
     def ap2_export(transaction_id: str, request: Request):
         """The payment as AP2-shaped Intent / Cart / Payment mandates, with MANTIS's signatures attached."""

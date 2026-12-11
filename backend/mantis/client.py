@@ -63,6 +63,12 @@ class HttpGateway:
     def revoke(self, rev):
         return self._call("POST", "/revocations", rev.model_dump())
 
+    def transaction(self, transaction_id):
+        return self._call("GET", f"/transactions/{transaction_id}")
+
+    def budget(self, mandate_id, delegation_id=None):
+        return self._call("GET", f"/budget/{mandate_id}" + (f"?delegation={delegation_id}" if delegation_id else ""))
+
     def log_tree_head(self):
         return self._call("GET", "/log/tree-head")
 
