@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool
 
-from . import crypto, demo
+from . import crypto, demo, sim
 from .gateway import Gateway, GatewayError
 from .models import AgentRegistration, AuthorizationRequest, Delegation, Mandate, Review, SealedMessage, SessionOpen
 
@@ -26,7 +26,9 @@ def create_app(db_path=None) -> FastAPI:
                      risk_threshold=int(os.environ.get("MANTIS_RISK_THRESHOLD", "60")),
                      ai_enabled=os.environ.get("MANTIS_AI_ENABLED", "1") == "1")
         app.state.gw = gw
-        app.state.world = demo.reset_world(gw)
+        app.state.humans = {}  # human ids whose (simulated) secret keys this server holds: dashboard-run worlds only
+        world = sim.World.create(gw, "ui")
+        app.state.humans[world.human.id] = world.human
         yield
         gw.db.close()
 
@@ -84,6 +86,15 @@ def create_app(db_path=None) -> FastAPI:
             raise HTTPException(404, "transaction not found")
         return {"transaction_id": transaction_id, "attempts": attempts}
 
+    @app.get("/activity")
+    def activity(request: Request, since: int = 0):
+        """Polled by the dashboard (~1 s). Anything any client does appends an audit event, so it shows up here."""
+        return gw(request).activity(since)
+
+    @app.get("/mandates/{mandate_id}/view")
+    def mandate_view(mandate_id: str, request: Request, agents: str = ""):
+        return gw(request).mandate_view(mandate_id, [a for a in agents.split(",") if a])
+
     @app.get("/sessions/kem-public-key")
     def kem_key(request: Request):
         g = gw(request)
@@ -106,16 +117,19 @@ def create_app(db_path=None) -> FastAPI:
     def run_scenario(name: str, request: Request):
         if name not in demo.SCENARIOS:
             raise HTTPException(404, "unknown scenario")
-        request.app.state.world, out = demo.run(gw(request), name)
+        world, out = demo.run(gw(request), name, tag="ui")
+        request.app.state.humans[world.human.id] = world.human
         return out
 
     @app.post("/demo/review/{transaction_id}")
     def demo_review(transaction_id: str, body: DemoReview, request: Request):
-        return gw(request).review(request.app.state.world.review(transaction_id, body.approve))
-
-    @app.get("/demo/state")
-    def state(request: Request):
-        return gw(request).state()
+        attempts = gw(request).transactions(transaction_id)
+        if not attempts:
+            raise HTTPException(404, "transaction not found")
+        human = request.app.state.humans.get(attempts[-1]["owner_id"])
+        if not human:  # e.g. a world created from the terminal: only its wallet can sign the review
+            raise GatewayError("OWNER_KEY_NOT_HELD_BY_DASHBOARD", 409)
+        return gw(request).review(sim.sign_review(human, transaction_id, body.approve))
 
     if FRONTEND_DIST.is_dir():
         app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")

@@ -1,18 +1,9 @@
-"""Attack demonstrations (docs/04 §4). Each scenario resets the simulated world (audit trail and
-transaction history are kept), then drives the gateway exactly as a client would."""
+"""Attack demonstrations (docs/04 §4). Each scenario creates a fresh simulated world (new agent ids),
+then drives the gateway exactly as a client would."""
 from datetime import timedelta
 
-from . import audit
-from .gateway import Gateway, now_utc, ts
+from .gateway import Gateway
 from .sim import INR, World
-
-
-def reset_world(gw: Gateway) -> World:
-    with gw.lock, gw.db:
-        for table in ("principals", "mandates", "delegations", "revocations", "used_nonces"):
-            gw.db.execute(f"DELETE FROM {table}")
-        audit.append(gw.db, ts(now_utc()), "demo_reset", None, {"note": "simulated world re-seeded; audit and transactions kept"})
-    return World.create(gw)
 
 
 def _step(label, req, result, attack=None):
@@ -116,9 +107,10 @@ SCENARIOS = {
 }
 
 
-def run(gw: Gateway, name: str):
+def run(gw, name: str, tag="ui"):
+    """Run one scenario in a fresh simulated world. `gw` is the in-process Gateway or client.HttpGateway."""
     s = SCENARIOS[name]
-    world = reset_world(gw)
+    world = World.create(gw, tag)
     return world, {"scenario": name, "title": s["title"], "expected": s["expected"], "steps": s["run"](world)}
 
 
@@ -130,7 +122,7 @@ if __name__ == "__main__":  # python -m mantis.demo : one valid transaction and 
         gw = Gateway(os.path.join(tmp, "demo.db"))
         print(f"crypto: {gw.crypto.name} | {gw.crypto.sig_alg} | {gw.crypto.kem_alg} | real PQC = {gw.crypto.is_real}\n")
         for name, spec in SCENARIOS.items():
-            _, out = run(gw, name)
+            _, out = run(gw, name, tag="cli")
             r = out["steps"][-1]["result"]
             ok = "ok " if r["decision"] == spec["expected"] else "!! "
             print(f"{ok}{spec['title']:<34} {r['decision']:<10} settlement={r['settlement']['status']:<15} "

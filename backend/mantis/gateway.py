@@ -168,7 +168,7 @@ class Gateway:
             except sqlite3.IntegrityError:
                 raise GatewayError("DELEGATION_EXISTS", 409) from None
             audit.append(self.db, ts(now_utc()), "delegation", None,
-                         {"delegation_id": d.delegation_id, "parent": d.parent_agent_id, "child": d.child_agent_id})
+                         {"delegation_id": d.delegation_id, "mandate_id": d.mandate_id, "parent": d.parent_agent_id, "child": d.child_agent_id})
         return {"delegation_id": d.delegation_id, "status": "registered"}
 
     def _check_chain(self, mandate, delegations):
@@ -199,13 +199,14 @@ class Gateway:
         return codes, revoked_agents, scope, holder
 
     # ---------- the shared authorization pipeline ----------
-    def authorize(self, req: AuthorizationRequest, mode: str):
+    def authorize(self, req: AuthorizationRequest, mode: str, channel=None):
+        """`channel` describes how the request arrived (an ML-KEM session) for the response and audit trail."""
         if mode not in ("verify", "execute"):
             raise GatewayError("INVALID_MODE", 400)
         with self.lock, self.db:
-            return self._authorize(req, mode)
+            return self._authorize(req, mode, channel)
 
-    def _authorize(self, req, mode):
+    def _authorize(self, req, mode, channel):
         it, m, dels = req.intent, req.mandate, req.delegations
         now = now_utc()
         checks = dict.fromkeys(STAGES, "NOT_RUN")
@@ -277,7 +278,10 @@ class Gateway:
             "risk": risk or {"score": None, "reasons": [], "threshold": self.risk.threshold, "enabled": self.ai_enabled},
             "settlement": {"status": state, "settlement_id": None},
             "crypto": self.crypto_info(),
+            "intent": it.model_dump(mode="json"),
         }
+        if channel:
+            result["channel"] = channel
         if risk:
             result["risk"] |= {"threshold": self.risk.threshold, "enabled": True}
 
@@ -298,7 +302,8 @@ class Gateway:
             "decision": decision, "checks": checks, "reason_codes": result["reason_codes"],
             "risk_score": result["risk"]["score"], "settlement": result["settlement"]["status"],
             "agent_id": it.agent_id, "amount": it.amount, "beneficiary": it.beneficiary, "mandate_id": m.mandate_id,
-            "intent_sha3": crypto.sha3_256_hex(crypto.canonical_bytes(it.model_dump(mode="json")))})
+            "intent_sha3": crypto.sha3_256_hex(crypto.canonical_bytes(it.model_dump(mode="json"))),
+            "attempt_id": cur.lastrowid, "channel": f"{channel['kem']} + {channel['aead']}" if channel else "direct"})
         self.db.execute("UPDATE transactions SET result=? WHERE attempt_id=?", (json.dumps(result), cur.lastrowid))
         return result
 
@@ -369,7 +374,9 @@ class Gateway:
                             ("APPROVED" if approve else "REJECTED", "PENDING_REVIEW" if approve else "REJECTED", row["attempt_id"]))
             settlement = self._settle(row["attempt_id"], now) if approve else {"status": "REJECTED", "settlement_id": None}
             event = audit.append(self.db, ts(now), "review", r.transaction_id,
-                                 {"reviewer_id": r.reviewer_id, "approved": approve, "settlement": settlement["status"]})
+                                 {"reviewer_id": r.reviewer_id, "approved": approve, "settlement": settlement["status"],
+                                  "mandate_id": row["mandate_id"], "agent_id": row["agent_id"], "amount": row["amount"],
+                                  "decision": "ALLOW" if approve else "BLOCK"})
             return {"transaction_id": r.transaction_id, "review": "APPROVED" if approve else "REJECTED",
                     "settlement": settlement, "audit_event_id": event}
 
@@ -383,7 +390,11 @@ class Gateway:
             now = now_utc()
             self.db.execute("UPDATE principals SET status='revoked', revoked_at=? WHERE id=?", (ts(now), agent_id))
             contained = self._contain(agent_id, now)
-            event = audit.append(self.db, ts(now), "revoke", None, {"agent_id": agent_id, "contained_delegations": contained})
+            mandate_ids = sorted({r[0] for r in self.db.execute(
+                "SELECT mandate_id FROM delegations WHERE parent_agent_id=? OR child_agent_id=?", (agent_id, agent_id))} |
+                {r[0] for r in self.db.execute("SELECT id FROM mandates WHERE json_extract(body, '$.grantee_agent_id')=?", (agent_id,))})
+            event = audit.append(self.db, ts(now), "revoke", None, {"agent_id": agent_id, "contained_delegations": contained,
+                                                                   "mandate_ids": mandate_ids, "decision": "REVOKE"})
             return {"revoked_agent": agent_id, "contained_delegations": contained, "audit_event_id": event}
 
     def _contain(self, agent_id, now):
@@ -435,7 +446,7 @@ class Gateway:
             raise GatewayError("INVALID_REQUEST", 422) from None
         if req.intent.agent_id != sess["agent_id"]:
             raise GatewayError("SESSION_AGENT_MISMATCH", 403)
-        result = self.authorize(req, mode) | {"channel": {"kem": self.crypto.kem_alg, "aead": "AES-256-GCM", "session_id": session_id}}
+        result = self.authorize(req, mode, channel={"kem": self.crypto.kem_alg, "aead": "AES-256-GCM", "session_id": session_id})
         nonce, ct = crypto.aead_encrypt(sess["key"], json.dumps(result).encode(), f"{session_id}|{mode}|response".encode())
         return {"nonce": crypto.b64e(nonce), "ciphertext": crypto.b64e(ct)}
 
@@ -453,18 +464,31 @@ class Gateway:
             rows = self.db.execute("SELECT * FROM transactions WHERE transaction_id=? ORDER BY attempt_id", (transaction_id,)).fetchall()
         return [{**dict(r), "result": json.loads(r["result"]), "delegation_chain": json.loads(r["delegation_chain"])} for r in rows]
 
-    def state(self):
+    def activity(self, since=0, limit=60):
+        """Dashboard poll: cheap when nothing changed, otherwise the latest audit events and totals."""
         with self.lock:
-            return self._state()
+            seq = self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM audit_events").fetchone()[0]
+            if seq == since:
+                return {"seq": seq, "changed": False}
+            events = [dict(r) | {"body": json.loads(r["body"])}
+                      for r in self.db.execute("SELECT * FROM audit_events ORDER BY seq DESC LIMIT ?", (limit,))]
+            decisions = dict(self.db.execute("SELECT decision, COUNT(*) FROM transactions WHERE mode='execute' GROUP BY decision").fetchall())
+            amount, count = self.db.execute("SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM settlements").fetchone()
+            return {"seq": seq, "changed": True, "chain": audit.verify(self.db), "events": events,
+                    "stats": {"decisions": decisions, "settled_amount": amount, "settlements": count}}
 
-    def _state(self):
-        revoked = {r[0] for r in self.db.execute("SELECT delegation_id FROM revocations")}
-        return {
-            "principals": [{k: r[k] for k in ("id", "kind", "status", "registered_at", "revoked_at")}
-                           for r in self.db.execute("SELECT * FROM principals ORDER BY registered_at, id")],
-            "mandates": [json.loads(r[0]) for r in self.db.execute("SELECT body FROM mandates ORDER BY created_at")],
-            "delegations": [json.loads(r[0]) | {"revoked": r[1] in revoked}
-                            for r in self.db.execute("SELECT body, id FROM delegations ORDER BY created_at")],
-            "crypto": self.crypto_info(),
-            "kem_public_key_sha3": self.kem_key_id,
-        }
+    def mandate_view(self, mandate_id, extra_agents=()):
+        """One mandate's authority graph: its delegations (with revocation state) and the principals involved."""
+        with self.lock:
+            row = self.db.execute("SELECT body FROM mandates WHERE id=?", (mandate_id,)).fetchone()
+            if not row:
+                raise GatewayError("MANDATE_NOT_FOUND", 404)
+            m = json.loads(row[0])
+            revoked = {r[0] for r in self.db.execute("SELECT delegation_id FROM revocations")}
+            dels = [json.loads(b) | {"revoked": i in revoked}
+                    for b, i in self.db.execute("SELECT body, id FROM delegations WHERE mandate_id=? ORDER BY created_at", (mandate_id,))]
+            ids = {m["owner_id"], m["grantee_agent_id"], *extra_agents} | {d[k] for d in dels for k in ("parent_agent_id", "child_agent_id")}
+            marks = ",".join("?" * len(ids))
+            principals = [{k: r[k] for k in ("id", "kind", "status", "registered_at", "revoked_at")}
+                          for r in self.db.execute(f"SELECT * FROM principals WHERE id IN ({marks}) ORDER BY registered_at, id", tuple(ids))]
+            return {"mandate": m, "delegations": dels, "principals": principals}

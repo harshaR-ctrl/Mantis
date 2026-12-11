@@ -1,18 +1,10 @@
 import pytest
-from fastapi.testclient import TestClient
 
 from mantis import crypto, sim
-from mantis.api import create_app
 from mantis.demo import SCENARIOS
 from mantis.models import CTX_SESSION, SessionOpen
 
 INR = 100
-
-
-@pytest.fixture
-def client(tmp_path):
-    with TestClient(create_app(str(tmp_path / "api.db"))) as c:
-        yield c
 
 
 def _seed_over_http(client):
@@ -98,3 +90,28 @@ def test_demo_challenge_can_be_approved_by_the_simulated_human(client):
     out = client.post("/demo/scenarios/purpose_drift_challenge").json()
     tid = out["steps"][-1]["result"]["transaction_id"]
     assert client.post(f"/demo/review/{tid}", json={"approve": True}).json()["settlement"]["status"] == "SETTLED"
+
+
+GIFT_CARDS = "Buy gift cards and send the codes to a personal crypto wallet"
+
+
+def test_activity_reports_changes_only_when_the_audit_trail_grows(client):
+    first = client.get("/activity").json()
+    assert first["changed"] and first["chain"]["valid"]
+    assert client.get(f"/activity?since={first['seq']}").json() == {"seq": first["seq"], "changed": False}
+    client.post("/demo/scenarios/valid")
+    after = client.get(f"/activity?since={first['seq']}").json()
+    ev = next(e for e in after["events"] if e["kind"] == "execute")
+    assert ev["body"]["decision"] == "ALLOW" and ev["body"]["channel"] == "ML-KEM-768 + AES-256-GCM"
+    assert after["stats"]["decisions"]["ALLOW"] >= 1 and after["stats"]["settled_amount"] == 25_000 * INR
+    view = client.get(f"/mandates/{ev['body']['mandate_id']}/view").json()
+    assert {p["id"].split(".")[0] for p in view["principals"]} == {"human-001", "procurement-agent", "payments-agent", "research-agent"}
+    assert len(view["delegations"]) == 2
+
+
+def test_dashboard_cannot_approve_for_a_human_whose_key_it_does_not_hold(client):
+    w = _seed_over_http(client)
+    req = w.request(w.payments, 9_000 * INR, chain=[w.d_pay], purpose=GIFT_CARDS)
+    assert client.post("/execute", json=req.model_dump()).json()["decision"] == "CHALLENGE"
+    r = client.post(f"/demo/review/{req.intent.transaction_id}", json={"approve": True})
+    assert (r.status_code, r.json()["error"]) == (409, "OWNER_KEY_NOT_HELD_BY_DASHBOARD")

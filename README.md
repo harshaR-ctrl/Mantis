@@ -32,7 +32,7 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 46 tests
+../.venv/Scripts/python -m pytest -q                                  # 62 tests
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 
 # dashboard (build once; FastAPI serves it)
@@ -40,6 +40,34 @@ cd ../frontend && npm install && npm run build && cd ../backend
 ../.venv/Scripts/python -m uvicorn mantis.api:create_app --factory --port 8000
 # open http://127.0.0.1:8000  (API docs: http://127.0.0.1:8000/docs)
 ```
+
+## Live simulation from a second terminal
+
+Keep the gateway running and the dashboard open. In another terminal:
+
+```bash
+cd backend
+../.venv/Scripts/python -m mantis.client          # interactive prompt: mantis>
+```
+
+```
+mantis> setup                                   # new human + 3 agents + mandate + delegations, keys in .mantis-wallet.json
+mantis> pay 25000                               # ALLOW, sent over an ML-KEM-768 sealed session
+mantis> pay 5000 --tamper-to Vendor-B           # BLOCK: field changed after signing
+mantis> replay                                  # BLOCK: NONCE_REPLAYED
+mantis> pay 9000 --purpose "gift cards for a crypto wallet"   # CHALLENGE
+mantis> review T-xxxxxxxx --approve             # the human's ML-DSA-signed approval -> SETTLED
+mantis> revoke procurement                      # REVOKE + containment of its delegations
+mantis> run all --delay 2                       # every attack scenario, fresh agents each
+```
+
+Each command is also available one-shot: `python -m mantis.client pay 25000`. `--url` (or `MANTIS_URL`) targets
+another gateway. The terminal is an ordinary HTTP client with its own keys. The dashboard polls `/activity`
+every second and shows every request, whichever client sent it. Requests from the terminal are tagged
+`terminal`. The dashboard's Approve button works only for worlds the dashboard created; a terminal world's
+human key lives in that terminal's wallet, so approve it from the terminal.
+
+The wallet file holds **demo secret keys** in plain JSON and is git-ignored.
 
 For frontend development, run `npm run dev` in `frontend/` while uvicorn is running. Vite proxies `/api` to port 8000.
 
@@ -55,6 +83,7 @@ backend/mantis/
   audit.py     SHA3-256 hash-linked audit trail + verifier
   sim.py       simulated human/agents; each holds its own secret key (never sent to the gateway)
   demo.py      the attack scenarios (also `python -m mantis.demo`)
+  client.py    terminal simulator: HTTP client with its own keys (`python -m mantis.client`)
   api.py       FastAPI routes (thin)
 backend/tests/ crypto, gateway (acceptance criteria), HTTP + every scenario
 frontend/      React + React Flow security console
@@ -76,6 +105,8 @@ frontend/      React + React Flow security console
 | GET | `/sessions/kem-public-key` | The gateway's ML-KEM-768 public key |
 | POST | `/sessions` | Opens a session from an ML-KEM ciphertext signed by the agent |
 | POST | `/sessions/{sid}/{verify\|execute}` | Request and response sealed with AES-256-GCM |
+| GET | `/activity?since=<seq>` | Dashboard live poll. Returns `{changed:false}` until the audit trail grows. |
+| GET | `/mandates/{id}/view` | One mandate's authority graph |
 | GET/POST | `/demo/*` | Dashboard controls that drive the simulated agents |
 
 `/verify` and `/execute` take `{intent, mandate, delegations[]}`. Each is a signed object. The intent's

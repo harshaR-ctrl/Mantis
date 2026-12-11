@@ -39,6 +39,12 @@ class Principal:
         return AgentRegistration(**body, proof=self.sign(body, CTX_REGISTER))
 
 
+def sign_review(human, transaction_id, approve, signer=None):
+    """The mandate owner's ML-DSA-signed decision on a CHALLENGE (`signer` lets tests forge one)."""
+    return (signer or human).signed(Review, CTX_REVIEW, transaction_id=transaction_id, reviewer_id=human.id,
+                                    approve=approve, reviewed_at=ts(now_utc()))
+
+
 def _id(prefix):
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
@@ -69,12 +75,15 @@ class World:
     """Deterministic demo dataset: human-001 grants a ₹50,000 office-equipment mandate for Vendor-A to the
     procurement agent, which delegates purchase (₹30,000) to the payments agent and compare-only to research."""
 
-    def __init__(self, gw: Gateway):
-        self.gw = gw
+    ROLES = ("human", "procurement", "payments", "research")
+
+    def __init__(self, gw: Gateway, suffix=""):
+        self.gw, self.suffix = gw, suffix
 
     @classmethod
-    def create(cls, gw: Gateway):
-        w = cls(gw)
+    def create(cls, gw: Gateway, tag="sim"):
+        """`tag` marks who drives this world (ui, cli, ...); ids get a unique suffix so worlds never collide."""
+        w = cls(gw, f".{tag}-{secrets.token_hex(2)}")
         w.human = w.add_principal("human-001", "human")
         w.procurement = w.add_agent("procurement-agent")
         w.payments = w.add_agent("payments-agent")
@@ -85,7 +94,7 @@ class World:
         return w
 
     def add_principal(self, pid, kind):
-        p = Principal.new(pid, kind)
+        p = Principal.new(pid + self.suffix, kind)
         self.gw.register_principal(p.registration())
         return p
 
@@ -126,8 +135,23 @@ class World:
         return req.model_copy(update={"intent": req.intent.model_copy(update=fields)})
 
     def review(self, transaction_id, approve, signer=None):
-        return (signer or self.human).signed(Review, CTX_REVIEW, transaction_id=transaction_id, reviewer_id=self.human.id,
-                                             approve=approve, reviewed_at=ts(now_utc()))
+        return sign_review(self.human, transaction_id, approve, signer)
+
+    def to_dict(self):
+        """Wallet form for the terminal simulator. Contains SECRET KEYS: demo use only."""
+        keys = {r: {"id": p.id, "kind": p.kind, "pk": crypto.b64e(p.public_key), "sk": crypto.b64e(p.secret_key)}
+                for r in self.ROLES for p in [getattr(self, r)]}
+        return {"principals": keys, "mandate": self.mandate.model_dump(), "d_pay": self.d_pay.model_dump(),
+                "d_research": self.d_research.model_dump()}
+
+    @classmethod
+    def from_dict(cls, gw, data):
+        w = cls(gw)
+        for role, k in data["principals"].items():
+            setattr(w, role, Principal(k["id"], k["kind"], crypto.b64d(k["pk"]), crypto.b64d(k["sk"])))
+        w.mandate = Mandate(**data["mandate"])
+        w.d_pay, w.d_research = Delegation(**data["d_pay"]), Delegation(**data["d_research"])
+        return w
 
     def open_session(self, agent):
         return ClientSession(self.gw, agent)

@@ -1,0 +1,269 @@
+"""MANTIS terminal simulator: a real HTTP client of a running gateway.
+
+It holds its own ML-DSA-65 keys (in a local wallet file), opens ML-KEM-768 sessions, signs intents and
+sends them; the dashboard picks every result up from /activity within a second.
+
+    python -m mantis.client                      interactive prompt
+    python -m mantis.client run all --delay 2    every attack scenario, one after another
+    python -m mantis.client setup | pay 25000 | replay | revoke procurement | review T-... --approve
+"""
+import argparse
+import json
+import os
+import shlex
+import sys
+import time
+from pathlib import Path
+
+import httpx
+
+from . import crypto, demo
+from .gateway import GatewayError
+from .models import AuthorizationRequest, Delegation, Mandate, SealedMessage
+from .sim import INR, PURPOSE, World, sign_review
+
+DEFAULT_URL = os.environ.get("MANTIS_URL", "http://127.0.0.1:8000")
+COLORS = {"ALLOW": "92", "BLOCK": "91", "CHALLENGE": "93", "REVOKE": "95"}
+
+
+class HttpGateway:
+    """Same methods as gateway.Gateway, but over HTTP, so sim.World and the demo scenarios run unchanged."""
+
+    def __init__(self, url=DEFAULT_URL, http=None):
+        self.http = http or httpx.Client(base_url=url, timeout=60)
+        self.health = self._call("GET", "/health")
+        info = self._call("GET", "/sessions/kem-public-key")
+        self.kem_public_key, self.kem_key_id = crypto.b64d(info["public_key"]), info["key_id"]
+
+    def _call(self, method, path, body=None):
+        r = self.http.request(method, path, json=body)
+        data = r.json() if r.content else {}
+        if r.status_code >= 400:
+            raise GatewayError(data.get("error") or str(data.get("detail")), r.status_code)
+        return data
+
+    def register_principal(self, reg):
+        return self._call("POST", "/agents/register", reg.model_dump())
+
+    def create_mandate(self, m: Mandate):
+        return self._call("POST", "/mandates", m.model_dump())
+
+    def create_delegation(self, d: Delegation):
+        return self._call("POST", "/delegations", d.model_dump())
+
+    def authorize(self, req: AuthorizationRequest, mode):
+        return self._call("POST", f"/{mode}", req.model_dump())
+
+    def revoke_agent(self, agent_id):
+        return self._call("POST", f"/agents/{agent_id}/revoke")
+
+    def review(self, r):
+        return self._call("POST", f"/transactions/{r.transaction_id}/review", r.model_dump())
+
+    def open_session(self, s):
+        return self._call("POST", "/sessions", s.model_dump())
+
+    def sealed_call(self, session_id, mode, msg: SealedMessage):
+        return self._call("POST", f"/sessions/{session_id}/{mode}", msg.model_dump())
+
+
+def run_scenario(gw, name):
+    return demo.run(gw, name, tag="cli")[1]
+
+
+# ---------- output ----------
+def _paint(text, decision):
+    code = COLORS.get(decision)
+    return f"\033[{code}m{text}\033[0m" if code and sys.stdout.isatty() else text
+
+
+def show(result, label=""):
+    d = result.get("decision") or "-"
+    print(f"  {_paint(f'{d:<9}', d)} {label}")
+    if result.get("checks"):
+        print("    checks     " + "  ".join(f"{k}={v}" for k, v in result["checks"].items()))
+    if result.get("reason_codes"):
+        print("    reasons    " + ", ".join(result["reason_codes"]))
+    if result.get("risk", {}).get("score") is not None:
+        print(f"    ai risk    {result['risk']['score']}/100 (review at >= {result['risk']['threshold']})")
+    if result.get("revocation"):
+        print(f"    revoked    {result['revocation']['revoked_agent']}; contained {result['revocation']['contained_delegations']}")
+    channel = result.get("channel")
+    via = f"  via {channel['kem']} + {channel['aead']}" if channel else ""
+    tid = f"  tx {result['transaction_id']}" if result.get("transaction_id") else ""
+    print(f"    settlement {result.get('settlement', {}).get('status')}{tid}{via}")
+
+
+# ---------- wallet ----------
+def _load(gw, path):
+    if not Path(path).exists():
+        raise FileNotFoundError(path)
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return World.from_dict(gw, data), data
+
+
+def _save(path, world, data=None, **extra):
+    Path(path).write_text(json.dumps((data or {}) | world.to_dict() | extra, indent=1), encoding="utf-8")
+
+
+# ---------- commands ----------
+def cmd_scenarios(gw, args):
+    for name, s in demo.SCENARIOS.items():
+        print(f"  {name:<26} {s['title']:<34} expected {s['expected']}")
+
+
+def cmd_run(gw, args):
+    names = list(demo.SCENARIOS) if args.names in ([], ["all"]) else args.names
+    unknown = [n for n in names if n not in demo.SCENARIOS]
+    if unknown:
+        raise GatewayError(f"UNKNOWN_SCENARIO {unknown}", 404)
+    for i, name in enumerate(names):
+        out = run_scenario(gw, name)
+        print(f"\n== {out['title']}  (expected {out['expected']})")
+        for step in out["steps"]:
+            if step.get("attack"):
+                print(f"  attack: {step['attack']}")
+            show(step["result"], step["label"])
+        if i < len(names) - 1:
+            time.sleep(args.delay)
+
+
+def cmd_setup(gw, args):
+    w = World.create(gw, "cli")
+    _save(args.wallet, w, url=args.url)
+    c = gw.health["crypto"]
+    print(f"created a simulated world ({c['signature_algorithm']} keys, {c['kem_algorithm']} sessions; real PQC={c['real_pqc']})")
+    for role in World.ROLES:
+        print(f"  {role:<12} {getattr(w, role).id}")
+    print(f"  mandate      {w.mandate.mandate_id}: Rs 50,000 for Vendor-A, '{PURPOSE}'")
+    print(f"  delegations  {w.d_pay.delegation_id} (payments: purchase, Rs 30,000)  {w.d_research.delegation_id} (research: compare, Rs 0)")
+    print(f"wallet with DEMO secret keys saved to {args.wallet}")
+
+
+def cmd_pay(gw, args):
+    w, data = _load(gw, args.wallet)
+    agent = getattr(w, args.agent)
+    chain = {"payments": [w.d_pay], "research": [w.d_research], "procurement": []}[args.agent]
+    req = w.request(agent, args.amount * INR, chain=chain, beneficiary=args.to, purpose=args.purpose)
+    tamper = {k: v for k, v in {"amount": args.tamper_amount and args.tamper_amount * INR, "beneficiary": args.tamper_to,
+                                "purpose": args.tamper_purpose}.items() if v}
+    if tamper:
+        req = w.tamper(req, **tamper)
+        print(f"  attack: changed {tamper} after the agent signed")
+    mode = "verify" if args.verify else "execute"
+    if args.direct:
+        result = gw.authorize(req, mode)
+    else:
+        try:
+            result = w.open_session(agent).call(mode, req)
+        except GatewayError as e:  # e.g. a revoked agent cannot open a session; show the gateway's decision anyway
+            print(f"  ML-KEM session refused ({e.code}); sending the signed request directly")
+            result = gw.authorize(req, mode)
+    it = req.intent  # describe what was actually sent, tampered fields included
+    show(result, f"{agent.id} pays Rs {it.amount // INR:,} to {it.beneficiary}" + (" (verify only)" if args.verify else ""))
+    _save(args.wallet, w, data, last_request=req.model_dump(), last_transaction_id=req.intent.transaction_id)
+
+
+def cmd_replay(gw, args):
+    w, data = _load(gw, args.wallet)
+    if "last_request" not in data:
+        raise GatewayError("NOTHING_TO_REPLAY", 400)
+    req = AuthorizationRequest(**data["last_request"])
+    print(f"  attack: resending the captured signed request {req.intent.transaction_id}")
+    show(gw.authorize(req, "execute"), "replayed request")
+
+
+def cmd_review(gw, args):
+    w, _ = _load(gw, args.wallet)
+    out = gw.review(sign_review(w.human, args.transaction_id, args.approve))
+    print(f"  {out['review']} by {w.human.id} (ML-DSA-65 signed): settlement {out['settlement']['status']}")
+
+
+def cmd_revoke(gw, args):
+    w, _ = _load(gw, args.wallet)
+    out = gw.revoke_agent(getattr(w, args.role).id)
+    print(f"  {_paint('REVOKE', 'REVOKE')} {out['revoked_agent']}; contained delegations: {out['contained_delegations']}")
+
+
+COMMANDS = {"scenarios": cmd_scenarios, "run": cmd_run, "setup": cmd_setup, "pay": cmd_pay, "replay": cmd_replay,
+            "review": cmd_review, "revoke": cmd_revoke}
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="python -m mantis.client", description="MANTIS terminal simulator (HTTP client of the gateway)")
+    p.add_argument("--url", default=DEFAULT_URL, help="gateway URL (env MANTIS_URL)")
+    p.add_argument("--wallet", default=".mantis-wallet.json", help="file holding this simulator's demo keys")
+    sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("scenarios", help="list attack scenarios")
+    r = sub.add_parser("run", help="run scenarios (default: all) with fresh agents each")
+    r.add_argument("names", nargs="*", default=["all"])
+    r.add_argument("--delay", type=float, default=1.5, help="seconds between scenarios, to watch the dashboard")
+    sub.add_parser("setup", help="create a persistent world (human, 3 agents, mandate, delegations) in the wallet")
+    pay = sub.add_parser("pay", help="sign and send a payment intent (rupees)")
+    pay.add_argument("amount", type=int)
+    pay.add_argument("--to", default="Vendor-A")
+    pay.add_argument("--purpose", default=PURPOSE)
+    pay.add_argument("--agent", choices=["payments", "procurement", "research"], default="payments")
+    pay.add_argument("--verify", action="store_true", help="dry run: /verify instead of /execute")
+    pay.add_argument("--direct", action="store_true", help="plain HTTPS JSON instead of an ML-KEM-768 sealed session")
+    pay.add_argument("--tamper-amount", type=int, help="attack: change the amount after signing")
+    pay.add_argument("--tamper-to", help="attack: change the beneficiary after signing")
+    pay.add_argument("--tamper-purpose", help="attack: change the purpose after signing")
+    sub.add_parser("replay", help="attack: resend the last signed request")
+    rv = sub.add_parser("review", help="the human approves/rejects a CHALLENGE")
+    rv.add_argument("transaction_id")
+    g = rv.add_mutually_exclusive_group(required=True)
+    g.add_argument("--approve", dest="approve", action="store_true")
+    g.add_argument("--reject", dest="approve", action="store_false")
+    rk = sub.add_parser("revoke", help="revoke one of the wallet's agents")
+    rk.add_argument("role", choices=["procurement", "payments", "research"])
+    return p
+
+
+def repl(args, http):
+    print(f"MANTIS simulator -> {args.url}   (dashboard: {args.url}/)\n"
+          "commands: setup | pay 25000 [--to Vendor-B] [--tamper-amount 70000] | replay | revoke procurement |\n"
+          "          review <tx> --approve | run [all|name...] | scenarios | help | exit")
+    while True:
+        try:
+            line = input("mantis> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if line in ("exit", "quit"):
+            return 0
+        if line in ("", "help"):
+            build_parser().print_help()
+            continue
+        try:
+            main(["--url", args.url, "--wallet", args.wallet, *shlex.split(line)], http)
+        except SystemExit:  # argparse already printed the usage error
+            pass
+
+
+def main(argv=None, http=None):
+    try:
+        sys.stdout.reconfigure(errors="replace")  # legacy consoles: never crash on ₹ or arrows
+    except (AttributeError, ValueError):
+        pass
+    args = build_parser().parse_args(argv)
+    if args.cmd is None:
+        return repl(args, http)
+    try:
+        gw = HttpGateway(args.url, http)
+    except httpx.HTTPError as e:
+        print(f"cannot reach the MANTIS gateway at {args.url} ({e}). Start it with:\n"
+              "  python -m uvicorn mantis.api:create_app --factory --port 8000", file=sys.stderr)
+        return 2
+    try:
+        COMMANDS[args.cmd](gw, args)
+        return 0
+    except FileNotFoundError:
+        print(f"no wallet at {args.wallet}: run `setup` first", file=sys.stderr)
+    except GatewayError as e:
+        print(f"gateway refused: {e.code} (HTTP {e.status})", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
