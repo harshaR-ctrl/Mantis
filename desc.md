@@ -62,20 +62,38 @@ for one kind of object can never be replayed as another.
 
 ## Seeing the cryptography
 
-The web dashboard puts the post-quantum cryptography up front:
+The web dashboard is designed like **security printing on a banknote**, because MANTIS is about authority that
+cannot be forged:
+- mint security-paper ground and note-green ink
+- double-ruled panels framed in guilloché linework (drawn live as SVG curves)
+- a microprint rule of the algorithm names
+- verdicts that appear as stamped impressions
+- every signature carries a serial number taken from its SHA3-256 fingerprint
 
-- **Algorithms in use:** each algorithm's standard, security level, live key and signature sizes, what it
-  protects, and live counters (signatures verified and rejected, ML-KEM sessions, sealed messages, audit links).
-- **Quantum-safe vs classical:** ML-DSA-65 against Ed25519, and ML-KEM-768 against X25519, measured on the running
-  machine (sizes and timings), with the classical rows marked as broken by Shor's algorithm.
-- **Cryptographic proof per request:**
-  - the ML-KEM-768 handshake
-  - one row per ML-DSA-65 verification (signer, context, byte sizes, key fingerprint, timing, result)
+It has four tabs:
+
+- **Overview (the first screen):** quantum-safe vs classical, measured on the running machine.
+  - ML-DSA-65 against Ed25519, and ML-KEM-768 against X25519.
+  - Sizes are drawn as engraved bars with timings, and the classical algorithms are marked as broken by Shor's
+    algorithm. For example: "ML-DSA-65 is 52× larger than Ed25519 and still takes only 575 µs to verify."
+  - Next to it: the latest request, with its stamped verdict, serial-numbered ML-DSA-65 signatures and ML-KEM-768
+    transport.
+  - Below: a table of the four primitives in use (standard, what each protects, live sizes and live counters).
+- **Live proof:** a feed of signed requests and, for the selected one, its full cryptographic proof:
+  - the ML-KEM-768 handshake (ciphertext size, HKDF-SHA3-256 derivation, AES-256-GCM sealed size)
+  - one row per ML-DSA-65 verification (signer, context string, byte sizes, serial, timing, result), with steps the
+    pipeline never reached marked "not reached"
   - the exact canonical bytes and their SHA3-256 hash
   - the request's link in the audit hash chain
+  - the delegation graph, where every arrow is an ML-DSA-65 signature
 - **Playground:** type any message, sign it with a fresh ML-DSA-65 key, see a one-bit tamper rejected, and run an
-  ML-KEM-768 round trip.
-- **Live updates:** everything refreshes within a second when requests arrive from the terminal simulator.
+  ML-KEM-768 round trip. The terminal simulator's commands are listed alongside.
+- **Audit chain:** every event with its previous hash and its own SHA3-256 hash.
+
+Everything refreshes within a second when requests arrive from the terminal simulator.
+
+The interface was built with the Impeccable design skill. Its product brief is in `PRODUCT.md`, and the resulting
+design system (palette, type scale, components and rules) is recorded in `DESIGN.md`.
 
 ## Terminal simulator
 
@@ -109,7 +127,7 @@ mantis> run all                            every demonstration scenario
 
 - **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
-- **Frontend:** React, React Flow, Vite
+- **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
 - **Tests:** 65 pytest tests that run against the real post-quantum backend, covering every acceptance criterion and scenario
 
 ## Running it (Windows)
@@ -118,9 +136,12 @@ mantis> run all                            every demonstration scenario
 .\mantis setup     # first time only
 .\mantis start     # gateway + dashboard at http://127.0.0.1:8000
 .\mantis sim       # in a second terminal: the simulator
+.\mantis demo      # text-only demo of every scenario, no server needed
+.\mantis test      # run the test suite
 ```
 
-See `README.md` for manual commands, the API reference and configuration.
+See `README.md` for manual commands, the API reference and configuration, `DEMO.md` for a step-by-step demo
+script with talking points, and `WORKING.md` for how it works and exactly when a payment is accepted or rejected.
 
 ## Scope and limits
 

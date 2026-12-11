@@ -302,5 +302,5 @@ Pill: Note Paper, rule border, 12.5px; alert variant critical border and text. T
 - **Don't** use a dark or neon console look, terminal green-on-black, or SOC threat styling.
 - **Don't** use bronze for prose or headings; it is the numbering ink.
 - **Don't** use uppercase letterspaced text outside the stamp and wordmark.
-- **Don't** add raster textures or gradients for security-print effects; linework is computed SVG.
+- **Don't** add raster or bitmap textures for security-print effects; linework is computed SVG or hatched repeating gradients.
 - **Don't** signal a verdict by color alone.

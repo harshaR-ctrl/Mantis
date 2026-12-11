@@ -8,16 +8,73 @@ const TABS = [['overview', 'Overview'], ['proof', 'Live proof'], ['playground', 
 
 // Status inks for the light security-paper ground; always paired with a distinct glyph and a text label.
 const DECISIONS = {
-  ALLOW: { tone: 'good', glyph: 'check', label: 'Allowed', stamp: 'Verified' },
-  CHALLENGE: { tone: 'warning', glyph: 'alert', label: 'Needs review', stamp: 'Review' },
-  BLOCK: { tone: 'critical', glyph: 'x', label: 'Blocked', stamp: 'Rejected' },
-  REVOKE: { tone: 'serious', glyph: 'minus', label: 'Revoked', stamp: 'Revoked' },
+  ALLOW: { tone: 'good', glyph: 'check', label: 'Accepted', stamp: 'Accepted' },
+  CHALLENGE: { tone: 'warning', glyph: 'alert', label: 'On hold', stamp: 'On hold' },
+  BLOCK: { tone: 'critical', glyph: 'x', label: 'Rejected', stamp: 'Rejected' },
+  REVOKE: { tone: 'critical', glyph: 'x', label: 'Rejected', stamp: 'Rejected' },
 }
-const STATE = {
-  SETTLED: { tone: 'good', glyph: 'check', label: 'Settled' },
-  PENDING_REVIEW: { tone: 'warning', glyph: 'alert', label: 'Awaiting review' },
-  REJECTED: { tone: 'critical', glyph: 'x', label: 'Rejected' },
-  NOT_EXECUTED: { tone: 'neutral', glyph: 'dash', label: 'Not executed' },
+// Plain-English reason for each code the gateway returns.
+const REASONS = {
+  INTENT_SIGNATURE_INVALID: 'The payment was changed after the agent signed it.',
+  MANDATE_SIGNATURE_INVALID: "The human's mandate signature does not match.",
+  DELEGATION_SIGNATURE_INVALID: 'A delegation signature does not match.',
+  DELEGATION_SCOPE_WIDENED: 'An agent tried to hand on more authority than it had.',
+  CHAIN_LINK_INVALID: 'The chain of delegations is broken.',
+  CHAIN_REFERENCE_MISMATCH: 'The request does not match the delegations it names.',
+  CHAIN_DOES_NOT_REACH_AGENT: 'The delegation chain does not lead to this agent.',
+  DELEGATION_REVOKED: 'An agent in the chain has been revoked.',
+  AGENT_REVOKED: 'This agent has been revoked.',
+  AGENT_UNKNOWN: 'This agent is not registered.',
+  MANDATE_OWNER_INVALID: "The mandate's owner is not a valid human.",
+  INTENT_MANDATE_MISMATCH: 'The payment points at a different mandate.',
+  NONCE_REPLAYED: 'This exact signed request was already used.',
+  TRANSACTION_ID_REUSED: 'This transaction ID was already used.',
+  MANDATE_EXPIRED: "The human's mandate has expired.",
+  DELEGATION_EXPIRED: 'A delegation has expired.',
+  INTENT_EXPIRED: 'The signed request has expired.',
+  BENEFICIARY_NOT_PERMITTED: 'This payee is not allowed by the mandate.',
+  ACTION_NOT_PERMITTED: 'This agent is not allowed to make purchases.',
+  AMOUNT_EXCEEDS_DELEGATED_BUDGET: "The amount is over this agent's budget.",
+  AMOUNT_EXCEEDS_MANDATE_BUDGET: "The amount is over the mandate's budget.",
+  CUMULATIVE_BUDGET_EXCEEDED: "Total spending would go over the mandate's budget.",
+  DELEGATION_CUMULATIVE_BUDGET_EXCEEDED: "Total spending would go over this agent's budget.",
+  PURPOSE_DRIFT: 'The purpose does not match what the human approved.',
+  BUDGET_SPLITTING_SUSPECTED: 'Looks like a large payment split into small ones.',
+  LARGE_SHARE_OF_BUDGET: 'Uses most of the budget in one go.',
+  ANOMALOUS_PATTERN: 'Unusual compared with normal payments.',
+}
+const plain = (code) => REASONS[code] ?? code.toLowerCase().replaceAll('_', ' ')
+
+// The outcome as a person would say it, from the decision and what happened afterwards.
+function verdictOf(decision, state, mode) {
+  const accepted = (title, sub) => ({ tone: 'good', glyph: 'check', title, sub })
+  const rejected = (title, sub) => ({ tone: 'critical', glyph: 'x', title, sub })
+  if (decision === 'ALLOW')
+    return accepted('Accepted', mode === 'verify' ? 'Dry run: every check passed. Nothing was paid.' : 'Every check passed. The payment was settled (simulated).')
+  if (decision === 'CHALLENGE') {
+    if (state === 'SETTLED') return accepted('Accepted', 'Approved by the human with an ML-DSA-65 signature, then settled.')
+    if (state === 'REJECTED') return rejected('Rejected', 'The human declined it. No money moved.')
+    return { tone: 'warning', glyph: 'alert', title: 'On hold', sub: "Every signature is valid, but it needs the human's signed approval before any money moves." }
+  }
+  if (decision === 'REVOKE') return rejected('Rejected', 'An agent in the chain was revoked. No money moved.')
+  return rejected('Rejected', 'No money moved.')
+}
+
+function Verdict({ decision, state, mode, reasons = [], amount, beneficiary, compact, children }) {
+  const v = verdictOf(decision, state, mode)
+  return (
+    <div className={`verdict ${v.tone} ${compact ? 'compact' : ''}`} role="status">
+      <StatusIcon tone={v.tone} glyph={v.glyph} size={compact ? 28 : 40} />
+      <div className="verdict-body">
+        <p className="verdict-title">{v.title}</p>
+        <p className="verdict-sub">{amount != null && <b>{inr(amount)} → {beneficiary}. </b>}{v.sub}</p>
+        {reasons.length > 0 && (
+          <ul className="verdict-reasons">{reasons.map((c) => <li key={c}>{plain(c)} <code>{c}</code></li>)}</ul>
+        )}
+        {children}
+      </div>
+    </div>
+  )
 }
 const OK = { tone: 'good', glyph: 'check', label: 'Valid' }
 const BAD = { tone: 'critical', glyph: 'x', label: 'Invalid' }
@@ -260,7 +317,7 @@ function Overview({ info, bench, activity, latest, onOpen }) {
           <Comparison bench={bench} />
         </section>
         <aside className="latest-col">
-          <Latest event={latest} seq={activity?.seq} onOpen={onOpen} />
+          <Latest event={latest} seq={activity?.seq} onOpen={onOpen} stats={activity?.stats} />
         </aside>
       </div>
       <section className="note" aria-labelledby="algos">
@@ -326,7 +383,7 @@ function Comparison({ bench }) {
   )
 }
 
-function Latest({ event, seq, onOpen }) {
+function Latest({ event, seq, onOpen, stats }) {
   const tx = useTransaction(event, seq)
   if (!event) return <div className="note slip"><h3>Latest request</h3><p className="muted">Waiting for a signed request. Run <code>.\mantis sim</code> and type <code>pay 25000</code>.</p></div>
   const r = tx?.result
@@ -338,8 +395,15 @@ function Latest({ event, seq, onOpen }) {
         <div className="slip-head"><h3>Latest request</h3><span className="muted small tnum">{localTime(event.at)} · {source(event.body.agent_id)}</span></div>
         <p className="slip-amount">{inr(event.body.amount)} <span>→ {event.body.beneficiary}</span></p>
         <p className="serialno">{event.transaction_id} · {shortId(event.body.agent_id)}</p>
-        <Stamp decision={event.body.decision} />
+        <Verdict compact decision={event.body.decision} state={tx?.state} mode={event.kind} reasons={event.body.reason_codes ?? []} />
         <button className="primary open" onClick={() => onOpen(event)}>Open live proof</button>
+        {stats && (
+          <p className="tally" aria-label="Outcomes this session">
+            <span><StatusIcon tone="good" glyph="check" size={14} /><b>{stats.decisions?.ALLOW ?? 0}</b> accepted</span>
+            <span><StatusIcon tone="critical" glyph="x" size={14} /><b>{(stats.decisions?.BLOCK ?? 0) + (stats.decisions?.REVOKE ?? 0)}</b> rejected</span>
+            <span><StatusIcon tone="warning" glyph="alert" size={14} /><b>{stats.pending_review ?? 0}</b> on hold</span>
+          </p>
+        )}
       </div>
       <div className="note slip">
         <h3>ML-DSA-65 signatures</h3>
@@ -391,9 +455,12 @@ function Feed({ items, selected, onSelect }) {
         const sealed = b.channel && b.channel !== 'direct'
         return (
           <li key={e.seq}>
-            <button className={`feed-item ${selected?.seq === e.seq ? 'selected' : ''}`} onClick={() => onSelect(e)} aria-current={selected?.seq === e.seq}>
+            <button className={`feed-item v-${dec?.tone ?? 'neutral'} ${selected?.seq === e.seq ? 'selected' : ''}`} onClick={() => onSelect(e)} aria-current={selected?.seq === e.seq}>
+              {dec && <StatusIcon {...dec} size={24} />}
               <span className="feed-main">
+                <span className={`feed-verdict ${dec?.tone ?? ''}`}>{dec?.label}{e.kind === 'verify' ? ' (dry run)' : ''}</span>
                 <span className="feed-title"><b>{shortId(b.agent_id)}</b> → {b.beneficiary} · {inr(b.amount)}</span>
+                {b.reason_codes?.length > 0 && <span className="feed-reason">{plain(b.reason_codes[0])}</span>}
                 <span className="feed-crypto">
                   {b.signatures_failed
                     ? <span className="tag bad"><StatusIcon {...BAD} size={12} />{b.signatures_failed} signature invalid</span>
@@ -403,7 +470,6 @@ function Feed({ items, selected, onSelect }) {
               </span>
               <span className="feed-meta">
                 <time>{localTime(e.at)}</time>
-                {dec && <span className={`feed-outcome ${dec.tone}`}><StatusIcon {...dec} size={12} />{dec.label}</span>}
                 <span className={`src ${source(b.agent_id).toLowerCase()}`}>{source(b.agent_id)}</span>
               </span>
             </button>
@@ -448,7 +514,6 @@ function Proof({ event, seq }) {
   const expected = ['mandate', ...it.delegation_chain.map((d) => `delegation ${d}`), 'intent']
   const traced = Object.fromEntries((r.crypto_trace ?? []).map((t) => [t.object, t]))
   const failed = (r.crypto_trace ?? []).find((t) => !t.valid)
-  const dec = DECISIONS[r.decision]
 
   return (
     <>
@@ -459,6 +524,15 @@ function Proof({ event, seq }) {
         </div>
         <Stamp decision={r.decision} />
       </div>
+
+      <Verdict decision={r.decision} state={tx.state} mode={r.mode} reasons={r.reason_codes} amount={it.amount} beneficiary={it.beneficiary}>
+        {tx.state === 'PENDING_REVIEW' && (
+          <div className="actions">
+            <button className="primary" onClick={() => review(true)}>Approve (sign)</button>
+            <button onClick={() => review(false)}>Reject</button>
+          </div>
+        )}
+      </Verdict>
 
       <ol className="proof-steps">
         <li>
@@ -517,18 +591,6 @@ function Proof({ event, seq }) {
         </li>
       </ol>
 
-      <div className="outcome-row">
-        <span className="muted small">Authorization outcome</span>
-        <Status s={dec} />
-        <span className="muted small">· {STATE[tx.state]?.label}</span>
-        {r.reason_codes.map((c) => <code key={c} className="reason">{c}</code>)}
-        {tx.state === 'PENDING_REVIEW' && (
-          <span className="actions">
-            <button className="primary" onClick={() => review(true)}>Approve (sign)</button>
-            <button onClick={() => review(false)}>Reject</button>
-          </span>
-        )}
-      </div>
       {reviewMsg && (
         <div className="callout">
           <p>{reviewMsg.text}</p>

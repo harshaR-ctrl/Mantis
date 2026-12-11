@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-11T12:30:00Z",
+  "title": "Design System: MANTIS",
+  "extensions": {
+    "colorMeta": {
+      "paper": { "role": "neutral", "displayName": "Security Paper", "canonical": "#e9efe4", "tonalRamp": ["#1e231c", "#363e33", "#525d4e", "#6f7c6a", "#98a693", "#c2cfbc", "#e9efe4", "#f6f9f3"] },
+      "paper-note": { "role": "neutral", "displayName": "Note Paper", "canonical": "#f2f6ee", "tonalRamp": ["#1f231d", "#373e34", "#545d50", "#727c6d", "#9ba696", "#c6cfc1", "#e7ede2", "#f2f6ee"] },
+      "paper-inset": { "role": "neutral", "displayName": "Inset Paper", "canonical": "#dde6d6" },
+      "paper-well": { "role": "neutral", "displayName": "Well Paper", "canonical": "#f8fbf5" },
+      "paper-field": { "role": "neutral", "displayName": "Field Paper", "canonical": "#fbfdf9" },
+      "rule": { "role": "neutral", "displayName": "Rule", "canonical": "#b9c7b4" },
+      "note-green": { "role": "primary", "displayName": "Note Green", "canonical": "#1f4d3d", "tonalRamp": ["#0e2a20", "#1f4d3d", "#2e6a55", "#47876f", "#6fa58f", "#9cc3b2", "#c9e0d5", "#eaf4ef"] },
+      "note-green-light": { "role": "primary", "displayName": "Note Green Light", "canonical": "#2e6a55" },
+      "intaglio": { "role": "neutral", "displayName": "Intaglio", "canonical": "#20262b", "tonalRamp": ["#20262b", "#353d43", "#4c555c", "#646e75", "#7f8990", "#9ea7ad", "#c6ccd0", "#eceff1"] },
+      "intaglio-soft": { "role": "neutral", "displayName": "Intaglio Soft", "canonical": "#4f5d56" },
+      "bronze": { "role": "secondary", "displayName": "Bronze", "canonical": "#8a6a24", "tonalRamp": ["#2c210a", "#4e3c13", "#6e541c", "#8a6a24", "#a98a47", "#c7ad78", "#e2d3b0", "#f6f0e2"] },
+      "ink-good": { "role": "status", "displayName": "Good Ink", "canonical": "#0f6b2a", "tonalRamp": ["#05290f", "#0a4a1d", "#0f6b2a", "#2f8a47", "#5ea872", "#91c69f", "#c5e3cc", "#eaf6ed"] },
+      "ink-warning": { "role": "status", "displayName": "Warning Ink", "canonical": "#8a5300", "tonalRamp": ["#2e1c00", "#5a3600", "#8a5300", "#c98a00", "#ddaa45", "#ebc983", "#f5e3bd", "#fcf5e6"] },
+      "ink-warning-fill": { "role": "status", "displayName": "Warning Icon Fill", "canonical": "#c98a00" },
+      "ink-serious": { "role": "status", "displayName": "Serious Ink", "canonical": "#a3461b", "tonalRamp": ["#35160a", "#6a2d12", "#a3461b", "#c0663b", "#d48f6c", "#e5b59d", "#f2d9cc", "#fbf0ea"] },
+      "ink-critical": { "role": "status", "displayName": "Critical Ink", "canonical": "#b3261e", "tonalRamp": ["#3a0c09", "#741913", "#b3261e", "#cc4d45", "#dc7d77", "#e9aaa6", "#f4d3d1", "#fcefee"] },
+      "ink-neutral": { "role": "status", "displayName": "Neutral Ink", "canonical": "#7b877f" },
+      "engraving-classic": { "role": "neutral", "displayName": "Classical Engraving", "canonical": "#8f9b93" }
+    },
+    "typographyMeta": {
+      "wordmark": { "displayName": "Wordmark", "purpose": "MANTIS in the masthead only." },
+      "figure": { "displayName": "Figure", "purpose": "Large amounts and measured sizes on slips." },
+      "headline": { "displayName": "Headline", "purpose": "Note titles (h2) in note green." },
+      "title": { "displayName": "Title", "purpose": "Sub-heads (h3) and proof steps." },
+      "body": { "displayName": "Body", "purpose": "Prose and takeaways, max 62ch." },
+      "table": { "displayName": "Table", "purpose": "Tables, key-value lists, serial lists." },
+      "label": { "displayName": "Label", "purpose": "Table headers." },
+      "stamp": { "displayName": "Stamp", "purpose": "Verdict stamp; the only uppercase letterspaced text besides the wordmark." },
+      "mono": { "displayName": "Mono", "purpose": "Code and signed bytes." },
+      "serial-line": { "displayName": "Serial Line", "purpose": "Masthead serial in bronze." },
+      "microprint": { "displayName": "Microprint", "purpose": "Decorative aria-hidden algorithm band." }
+    },
+    "shadows": [
+      { "name": "note-frame", "value": "0 1px 0 var(--paper-2), 0 0 0 5px var(--paper), 0 0 0 6px var(--rule), 0 10px 24px -14px rgba(31, 77, 61, 0.35)", "purpose": "Paper gap and outer hairline of the note double-rule frame plus faint ambient." },
+      { "name": "stamp-inner-rule", "value": "inset 0 0 0 3px var(--paper-2), inset 0 0 0 4px currentColor", "purpose": "Second ring inside the stamp border." },
+      { "name": "requester-ring", "value": "0 0 0 3px var(--paper-2), 0 0 0 5px var(--note)", "purpose": "Marks the requesting agent node in the delegation graph." },
+      { "name": "tag-bad", "value": "inset 0 0 0 1px var(--critical)", "purpose": "Tampered or failing tag." }
+    ],
+    "motion": [
+      { "name": "ease-out-expo", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "All transitions and entrances." },
+      { "name": "control", "value": "160ms", "purpose": "Button background, border, color, press scale 0.97." },
+      { "name": "enter", "value": "320ms (main), 280ms (feed item)", "purpose": "Fade up 6px from 3px blur." },
+      { "name": "engraving-fill", "value": "600ms", "purpose": "Comparison bar width." },
+      { "name": "chevron", "value": "200ms", "purpose": "Details chevron rotate 90deg." },
+      { "name": "pulse", "value": "2s infinite", "purpose": "Live dot ring to 9px." },
+      { "name": "reduced-motion", "value": "animation none, transition 0ms", "purpose": "prefers-reduced-motion: reduce." }
+    ],
+    "breakpoints": [
+      { "name": "mobile", "value": "760px" },
+      { "name": "stack-kem-play", "value": "900px" },
+      { "name": "stack-proof-play", "value": "1100px" },
+      { "name": "stack-overview", "value": "1180px" },
+      { "name": "max-content", "value": "1640px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Note Panel",
+      "kind": "card",
+      "refersTo": "note-panel",
+      "description": "Every top-level panel: note paper, green frame, double-rule shadow.",
+      "html": "<section class=\"ds-note\"><div class=\"ds-note-head\"><h2>Signed requests</h2><span class=\"ds-serial\">TX-0042 · agent 7f3a</span></div><p>Note body in intaglio.</p></section>",
+      "css": ".ds-note { position: relative; background: #f2f6ee; color: #20262b; border: 2px solid #1f4d3d; border-radius: 18px; padding: 22px 24px; margin: 8px; font: 15px/1.5 'Libre Franklin', system-ui, sans-serif; box-shadow: 0 1px 0 #f2f6ee, 0 0 0 5px #e9efe4, 0 0 0 6px #b9c7b4, 0 10px 24px -14px rgba(31,77,61,0.35); } .ds-note-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 16px; } .ds-note h2 { margin: 0; font-size: 19px; font-weight: 800; color: #1f4d3d; letter-spacing: -0.01em; } .ds-note p { margin: 0; } .ds-serial { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12.5px; color: #8a6a24; letter-spacing: 0.04em; }"
+    },
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Secondary pill button.",
+      "html": "<button class=\"ds-btn\">Approve</button>",
+      "css": ".ds-btn { font: 600 15px/1.5 'Libre Franklin', system-ui, sans-serif; color: #20262b; background: #f2f6ee; border: 1px solid #b9c7b4; border-radius: 999px; padding: 8px 16px; min-height: 40px; cursor: pointer; transition: background-color 160ms cubic-bezier(0.16,1,0.3,1), border-color 160ms cubic-bezier(0.16,1,0.3,1), transform 160ms cubic-bezier(0.16,1,0.3,1); } .ds-btn:hover { background: #dde6d6; border-color: #2e6a55; } .ds-btn:active { transform: scale(0.97); } .ds-btn:focus-visible { outline: 2px solid #1f4d3d; outline-offset: 2px; }"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Note-green filled pill for the main action.",
+      "html": "<button class=\"ds-btn-primary\">Sign and verify</button>",
+      "css": ".ds-btn-primary { font: 600 15px/1.5 'Libre Franklin', system-ui, sans-serif; color: #e9efe4; background: #1f4d3d; border: 1px solid #1f4d3d; border-radius: 999px; padding: 8px 16px; min-height: 40px; cursor: pointer; transition: background-color 160ms cubic-bezier(0.16,1,0.3,1), transform 160ms cubic-bezier(0.16,1,0.3,1); } .ds-btn-primary:hover { background: #2e6a55; border-color: #2e6a55; } .ds-btn-primary:active { transform: scale(0.97); } .ds-btn-primary:focus-visible { outline: 2px solid #1f4d3d; outline-offset: 2px; }"
+    },
+    {
+      "name": "Tabs",
+      "kind": "nav",
+      "refersTo": "tab",
+      "description": "Masthead tabs; active fills note green.",
+      "html": "<nav class=\"ds-tabs\"><button class=\"ds-tab ds-on\">Overview</button><button class=\"ds-tab\">Live proof</button><button class=\"ds-tab\">Playground</button><button class=\"ds-tab\">Audit chain</button></nav>",
+      "css": ".ds-tabs { display: flex; gap: 4px; padding-bottom: 8px; border-bottom: 3px double #1f4d3d; } .ds-tab { font: 600 15px/1.5 'Libre Franklin', system-ui, sans-serif; color: #1f4d3d; background: none; border: 1px solid transparent; border-radius: 999px; padding: 8px 16px; min-height: 40px; cursor: pointer; } .ds-tab:hover { background: #dde6d6; } .ds-tab:focus-visible { outline: 2px solid #1f4d3d; outline-offset: 2px; } .ds-tab.ds-on { background: #1f4d3d; color: #e9efe4; border-color: #1f4d3d; }"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Text field on field paper.",
+      "html": "<input class=\"ds-input\" value=\"pay 25000 to vendor\" aria-label=\"Message\">",
+      "css": ".ds-input { font: 15px/1.5 'Libre Franklin', system-ui, sans-serif; color: #20262b; background: #fbfdf9; border: 1px solid #b9c7b4; border-radius: 10px; padding: 9px 14px; min-height: 44px; } .ds-input:focus-visible { outline: 2px solid #1f4d3d; outline-offset: 2px; }"
+    },
+    {
+      "name": "Stamp",
+      "kind": "custom",
+      "refersTo": "stamp",
+      "description": "Verdict impression with icon, rotated -3deg.",
+      "html": "<span class=\"ds-stamp\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"7.5\" fill=\"#0f6b2a\"/><path d=\"M4.6 8.3l2.2 2.2 4.7-4.9\" fill=\"none\" stroke=\"#fff\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>Verified</span>",
+      "css": ".ds-stamp { display: inline-flex; align-items: center; gap: 8px; padding: 7px 16px; border-radius: 999px; font: 800 14px/1.5 'Libre Franklin', system-ui, sans-serif; letter-spacing: 0.18em; text-transform: uppercase; color: #0f6b2a; border: 2px solid currentColor; transform: rotate(-3deg); box-shadow: inset 0 0 0 3px #f2f6ee, inset 0 0 0 4px currentColor; background: #f2f6ee; }"
+    },
+    {
+      "name": "Status",
+      "kind": "chip",
+      "refersTo": "",
+      "description": "Status ink with circular icon and label.",
+      "html": "<span class=\"ds-status ds-critical\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"7.5\" fill=\"#b3261e\"/><path d=\"M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8\" fill=\"none\" stroke=\"#fff\" stroke-width=\"1.8\" stroke-linecap=\"round\"/></svg>Blocked</span>",
+      "css": ".ds-status { display: inline-flex; align-items: center; gap: 6px; font: 600 15px/1.5 'Libre Franklin', system-ui, sans-serif; white-space: nowrap; } .ds-status.ds-critical { color: #b3261e; }"
+    },
+    {
+      "name": "Serial List",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Signatures listed with bronze serial numbers.",
+      "html": "<ul class=\"ds-serials\"><li><span>mandate</span><code>№ 3F9A 01C2 7B44</code></li><li><span>intent</span><code>№ A0D1 55E8 2C90</code></li></ul>",
+      "css": ".ds-serials { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font: 13.5px/1.5 'Libre Franklin', system-ui, sans-serif; color: #20262b; } .ds-serials li { display: grid; grid-template-columns: 90px 1fr; gap: 8px; align-items: center; } .ds-serials code { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12.5px; color: #8a6a24; letter-spacing: 0.06em; }"
+    },
+    {
+      "name": "Engraving Bar",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Hatched intaglio bar for PQC vs classical sizes.",
+      "html": "<div class=\"ds-eng\"><span style=\"width:72%\"></span></div><div class=\"ds-eng ds-classic\"><span style=\"width:12%\"></span></div>",
+      "css": ".ds-eng { height: 18px; border-radius: 3px; background: #dde6d6; overflow: hidden; margin: 6px 0; } .ds-eng span { display: block; height: 100%; background: repeating-linear-gradient(90deg, #1f4d3d 0 2px, transparent 2px 4px); } .ds-eng.ds-classic span { background: repeating-linear-gradient(90deg, #8f9b93 0 2px, transparent 2px 4px); }"
+    },
+    {
+      "name": "Microprint",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "7px bronze mono algorithm band, aria-hidden.",
+      "html": "<div class=\"ds-micro\" aria-hidden=\"true\">ML-DSA-65 FIPS 204 · ML-KEM-768 FIPS 203 · SHA3-256 FIPS 202 · AES-256-GCM · ML-DSA-65 FIPS 204 · ML-KEM-768 FIPS 203 · SHA3-256 FIPS 202 · AES-256-GCM ·</div>",
+      "css": ".ds-micro { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 7px; letter-spacing: 0.22em; color: #8a6a24; white-space: nowrap; overflow: hidden; padding: 3px 12px; border-bottom: 1px solid #b9c7b4; opacity: 0.85; user-select: none; background: #e9efe4; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Security Note",
+    "overview": "MANTIS is printed like security paper: authority you cannot forge, so every proof reads as a numbered impression on a note. The ground is pale mint security paper, structure is engraved in deep note-green ink, text is intaglio near-black, and every serial number and microprint line is struck in bronze. Linework is real geometry: guilloche rosettes and border bands are computed hypotrochoids and phase-shifted sine interlaces rendered as SVG, never raster texture.\n\nThe world deliberately refuses the dark neon security console the category ships. It is not a SOC or threat tool, not a hacker terminal, and not a generic SaaS admin. It is light, calm and legible at a live-demo pace: measured facts first, then the verdict as a stamped impression.",
+    "keyCharacteristics": [
+      "Mint paper ground with note panels framed by a double rule (solid green frame, paper gap, hairline outer rule).",
+      "Guilloche rosette and guilloche border band as the only ornament, at low opacity, aria-hidden.",
+      "Bronze monospace for serial numbers, hashes-as-serials and microprint; never for prose.",
+      "Status is always an ink color plus a circular icon plus a word.",
+      "Verdicts are rendered as a rotated rubber stamp, the one place uppercase letterspacing is used.",
+      "Pill-shaped controls; generous note radius; tabular numerals for every measurement."
+    ],
+    "rules": [
+      { "name": "The Three Inks Rule", "body": "Structure is note green, text is intaglio, numbering is bronze; a fourth hue appears only as a status ink.", "section": "colors" },
+      { "name": "The Icon-and-Word Rule", "body": "Every status ink is paired with its circular status icon and a label; color never carries a verdict alone.", "section": "colors" },
+      { "name": "The Tabular Rule", "body": "Every measured number (bytes, microseconds, sequence) uses tabular numerals and right alignment in tables.", "section": "typography" },
+      { "name": "The Double-Rule Rule", "body": "Framing is drawn as rules (2px green frame, paper gap, 1px hairline; masthead `3px double`), never as heavy drop shadows.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do frame every top-level panel as a note: 2px #1f4d3d frame, 18px radius, paper gap and #b9c7b4 hairline.",
+      "Do print serials, hashes and ids in bronze (#8a6a24) JetBrains Mono.",
+      "Do pair every status ink with its circular icon and a word.",
+      "Do keep guilloche linework at low opacity (0.22 rosette, 0.55 band) and aria-hidden.",
+      "Do use tabular numerals for every byte count and timing.",
+      "Do honor reduced motion: all animation off, transitions 0ms."
+    ],
+    "donts": [
+      "Don't use a dark or neon console look, terminal green-on-black, or SOC threat styling.",
+      "Don't use bronze for prose or headings; it is the numbering ink.",
+      "Don't use uppercase letterspaced text outside the stamp and wordmark.",
+      "Don't add raster or bitmap textures for security-print effects; linework is computed SVG or hatched repeating gradients.",
+      "Don't signal a verdict by color alone."
+    ]
+  }
+}

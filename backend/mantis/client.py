@@ -79,7 +79,8 @@ def _paint(text, decision):
 
 def show(result, label=""):
     d = result.get("decision") or "-"
-    print(f"  {_paint(f'{d:<9}', d)} {label}")
+    word = {"ALLOW": "ACCEPTED", "CHALLENGE": "ON HOLD", "BLOCK": "REJECTED", "REVOKE": "REJECTED"}.get(d, d)
+    print(f"  {_paint(f'{word:<9}', d)} ({d}) {label}")
     if result.get("checks"):
         print("    checks     " + "  ".join(f"{k}={v}" for k, v in result["checks"].items()))
     if result.get("reason_codes"):

@@ -266,3 +266,33 @@ tr.dim td { color: var(--ink-2); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 0ms !important; }
 }
+
+/* ---------- verdicts: accepted / rejected / on hold, unmistakable ---------- */
+.verdict { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; align-items: start; padding: 18px 20px; margin: 18px 0 6px;
+  border-radius: 14px; border: 2px solid currentColor; }
+.verdict.good { color: var(--good); background: rgba(15, 107, 42, 0.08); }
+.verdict.critical { color: var(--critical); background: rgba(179, 38, 30, 0.07); }
+.verdict.warning { color: var(--warning); background: rgba(201, 138, 0, 0.12); }
+.verdict-body { display: grid; gap: 4px; }
+.verdict-title { font-size: 30px; font-weight: 900; line-height: 1.1; letter-spacing: 0.01em; }
+.verdict-sub { color: var(--ink); font-size: 15px; }
+.verdict-sub b { color: var(--ink); }
+.verdict-reasons { margin: 4px 0 0; padding-left: 18px; color: var(--ink); font-size: 14.5px; display: grid; gap: 2px; }
+.verdict-reasons code { font-size: 11px; color: var(--ink-2); margin-left: 4px; }
+.verdict .actions { display: flex; gap: 8px; margin-top: 10px; }
+.verdict.compact { padding: 12px 14px; margin: 6px 0; gap: 4px 12px; }
+.verdict.compact .verdict-title { font-size: 24px; }
+.verdict.compact .verdict-sub, .verdict.compact .verdict-reasons { font-size: 13.5px; }
+.verdict.compact .verdict-reasons code { display: none; }
+.tally { display: flex; flex-wrap: wrap; gap: 6px 16px; padding-top: 10px; margin-top: 4px; border-top: 1px solid var(--rule); font-size: 13.5px; color: var(--ink-2); }
+.tally span { display: inline-flex; align-items: center; gap: 5px; }
+.tally b { color: var(--ink); font-variant-numeric: tabular-nums; }
+
+.feed-item { grid-template-columns: auto 1fr auto; border: 1.5px solid transparent; }
+.feed-item.v-good { background: rgba(15, 107, 42, 0.06); }
+.feed-item.v-critical { background: rgba(179, 38, 30, 0.06); }
+.feed-item.v-warning { background: rgba(201, 138, 0, 0.10); }
+.feed-item.selected { border-color: var(--note); background: #fbfdf9; }
+.feed-verdict { font-weight: 900; font-size: 15px; letter-spacing: 0.01em; }
+.feed-verdict.good { color: var(--good); } .feed-verdict.critical { color: var(--critical); } .feed-verdict.warning { color: var(--warning); }
+.feed-reason { font-size: 12.5px; color: var(--ink); }
