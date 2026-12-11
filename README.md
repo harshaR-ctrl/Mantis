@@ -64,7 +64,7 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 134 tests
+../.venv/Scripts/python -m pytest -q                                  # 193 tests
 ../.venv/Scripts/python -m mantis.train                               # train + sign the risk model (~/.mantis key)
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 
@@ -165,6 +165,9 @@ chain), `beneficiary_index` (the payee's position in that scope's signed list) a
 4. **ALLOW**: otherwise. Only this path, or an approved review, reaches simulated settlement.
 
 ## Assumptions and limits
+
+See [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) for each attacker, the layer that stops them, the test or demo that
+proves it, and what remains out of scope.
 
 - Amounts are integer paise. Signed timestamps use `YYYY-MM-DDTHH:MM:SSZ`.
 - The mandate carries a `grantee_agent_id` field, which the doc's example omits, so the authority chain has a defined root.

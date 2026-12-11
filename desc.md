@@ -223,7 +223,7 @@ mantis> run all                            every demonstration scenario
 - **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), SHAP, joblib
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
 - **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
-- **Tests:** 134 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
+- **Tests:** 193 pytest tests (including Hypothesis property tests) that run against the real post-quantum backend, covering every acceptance criterion,
   scenario, the dashboard's demo endpoints and the model training
 
 ## Running it (Windows)
@@ -239,7 +239,8 @@ mantis> run all                            every demonstration scenario
 ```
 
 See `README.md` for manual commands, the API reference and configuration, `DEMO.md` for a step-by-step demo
-script with talking points, and `WORKING.md` for how it works and exactly when a payment is accepted or rejected.
+script with talking points, `WORKING.md` for how it works and exactly when a payment is accepted or rejected, and
+`docs/THREAT_MODEL.md` for each attacker, what stops them, and the test that proves it.
 
 ## Scope and limits
 
