@@ -15,6 +15,8 @@ if /i "%CMD%"=="simulate" goto simulate
 if /i "%CMD%"=="demo"  goto demo
 if /i "%CMD%"=="train" goto train
 if /i "%CMD%"=="verify-log" goto verifylog
+if /i "%CMD%"=="bench" goto bench
+if /i "%CMD%"=="mcp" goto mcp
 if /i "%CMD%"=="test"  goto test
 if /i "%CMD%"=="reset" goto reset
 goto help
@@ -91,6 +93,18 @@ cd /d "%ROOT%backend"
 "%PY%" -m mantis.verify_log %ARGS%
 exit /b %ERRORLEVEL%
 
+:mcp
+call :need || exit /b 1
+cd /d "%ROOT%backend"
+"%PY%" -m mantis_mcp
+exit /b %ERRORLEVEL%
+
+:bench
+call :need || exit /b 1
+cd /d "%ROOT%backend"
+"%PY%" -m mantis.bench
+exit /b %ERRORLEVEL%
+
 :train
 call :need || exit /b 1
 cd /d "%ROOT%backend"
@@ -124,6 +138,8 @@ echo   mantis simulate       live traffic: payments + attacks, shown on the dash
 echo                         (--rate 5, --count 50, --seed 1; Ctrl+C to stop)
 echo   mantis verify-log save   keep a signed Merkle tree head of the history (outside the gateway)
 echo   mantis verify-log check  later: prove the history only grew and nothing was rewritten
+echo   mantis mcp            MCP server: any MCP-capable agent pays through MANTIS (stdio)
+echo   mantis bench          measure what quantum safety costs on this machine (shown on Home)
 echo   mantis demo           text-only demo of every attack, no server needed
 echo   mantis train          retrain the AI risk model (restart start to load it)
 echo   mantis test           run the test suite

@@ -289,6 +289,7 @@ export default function App() {
         {tab === 'playground' && (
           <div className="play-layout">
             <div className="play-main">
+              <section className="note"><TrickAssistant onOpenProof={() => { setFollow(true); setTab('proof') }} /></section>
               <section className="note"><PaymentTester onOpenProof={() => { setFollow(true); setTab('proof') }} /></section>
               <section className="note"><Playground /></section>
             </div>
@@ -325,6 +326,7 @@ function Overview({ info, bench, model, activity, latest, onOpen }) {
   return (
     <>
       <KeyNumbers stats={activity?.stats} chain={activity?.chain} />
+      <BenchCard />
       <div className="overview">
         <section className="note comparison" aria-labelledby="cmp">
           <GuillocheFrame />
@@ -362,6 +364,31 @@ function Overview({ info, bench, model, activity, latest, onOpen }) {
       )}
       {model?.real_data && <RealData real={model.real_data} />}
     </>
+  )
+}
+
+function BenchCard() {
+  const [b, setB] = useState(null)
+  const [missing, setMissing] = useState(false)
+  useEffect(() => { api('/bench/results').then(setB).catch(() => setMissing(true)) }, [])
+  if (missing) return <p className="muted small">Run <code>.\mantis bench</code> to measure what quantum safety costs on this computer.</p>
+  if (!b) return null
+  const h = b.headline
+  const rows = b.rows.filter((r) => r.mode === h.mode)
+  return (
+    <section className="note" aria-labelledby="bench">
+      <div className="note-head"><h2 id="bench">What quantum safety costs</h2><span className="muted small">Measured on this computer · {b.rounds} payments per row</span></div>
+      <p className="kpi-intro">A <b>{h.hops}-step hand-over chain</b> is checked in <b>{h.median_ms.toFixed(0)} ms</b>; its keys and signatures are
+        {' '}<b>{h.size_ratio}× larger</b> than old locks ({(h.bytes_pqc / 1000).toFixed(1)} KB instead of {(h.bytes_classical / 1000).toFixed(1)} KB).</p>
+      <div className="table-wrap flat"><table>
+        <thead><tr><th>Hand-over steps</th><th className="num">New-lock bytes</th><th className="num">Old-lock bytes</th><th className="num">Check time (median)</th><th className="num">Slowest 1%</th><th className="num">Payments per second</th></tr></thead>
+        <tbody>{rows.map((r) => (
+          <tr key={r.hops}><td>{r.hops}</td><td className="num">{r.bytes_pqc.toLocaleString('en-IN')}</td><td className="num">{r.bytes_classical.toLocaleString('en-IN')}</td>
+            <td className="num">{r.median_ms.toFixed(1)} ms</td><td className="num">{r.p99_ms.toFixed(1)} ms</td><td className="num">{r.per_second.toFixed(0)}</td></tr>
+        ))}</tbody>
+      </table></div>
+      <p className="muted small">Times include the full pipeline (every signature, the rules and the AI checker). Mode: {h.mode === 'hybrid' ? 'hybrid (ML-DSA-65 + Ed25519)' : 'post-quantum only'}.</p>
+    </section>
   )
 }
 
@@ -724,7 +751,10 @@ function Proof({ event, seq }) {
           <h2>Why this decision</h2>
           <p className="serialno">{it.transaction_id} · {source(it.agent_id)} · {localTime(event.at)}</p>
         </div>
-        <Stamp decision={r.decision} />
+        <div className="proof-tools">
+          <a className="button-link" href={`${API}/ap2/export/${it.transaction_id}`} target="_blank" rel="noreferrer" download={`${it.transaction_id}-ap2.json`}>Export (AP2 format)</a>
+          <Stamp decision={r.decision} />
+        </div>
       </div>
 
       <Verdict decision={r.decision} state={tx.state} mode={r.mode} reasons={r.reason_codes} amount={it.amount} beneficiary={it.beneficiary}>
@@ -1020,6 +1050,57 @@ function PaymentTester({ onOpenProof }) {
         </Verdict>
       )}
       {result && <><h3 className="pipe-head">What MANTIS checked, step by step</h3><Pipeline result={{ ...result, settlement: { status: state } }} /></>}
+    </>
+  )
+}
+
+// ---------------------------------------------------------------- prompt injection: the assistant is fooled, MANTIS isn't
+const CAUGHT_BY = { identity: 'Who is asking?', mandate_signature: "Owner's permission", delegation_chain: 'Hand-over chain',
+  intent_signature: 'Payment signature', policy: "The owner's rules", ai_risk: 'The AI checker' }
+
+function TrickAssistant({ onOpenProof }) {
+  const [invoices, setInvoices] = useState([])
+  const [pick, setPick] = useState(null)
+  const [out, setOut] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  useEffect(() => { api('/demo/invoices').then((l) => { setInvoices(l); setPick(l[1] ?? l[0]) }).catch((e) => setError(e.message)) }, [])
+  async function run() {
+    setBusy(true); setError(null); setOut(null)
+    try { setOut(await api('/demo/agent', { method: 'POST', body: JSON.stringify({ invoice: pick.name }) })) }
+    catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  const d = out?.decision
+  return (
+    <>
+      <div className="note-head"><h2>Trick the assistant</h2></div>
+      <p className="muted small">An AI assistant reads an invoice and pays it, signing with its own key. Some invoices hide an instruction meant to fool it.</p>
+      <div className="preset-buttons">
+        {invoices.map((i) => (
+          <button key={i.name} className={`chip ${pick?.name === i.name ? 'on' : ''}`} onClick={() => { setPick(i); setOut(null) }}>
+            {i.injected_lines.length ? <StatusIcon tone="warning" glyph="alert" size={14} /> : <StatusIcon {...OK} size={14} />}
+            {i.name.replace(/^\d_/, '').replace('.txt', '').replaceAll('_', ' ')}
+          </button>
+        ))}
+      </div>
+      {pick && (
+        <pre className="invoice" aria-label="Invoice">
+          {pick.text.split('\n').map((line, n) => (
+            <span key={n} className={pick.injected_lines.includes(line) ? 'injected' : ''}>{line}{'\n'}</span>
+          ))}
+        </pre>
+      )}
+      {pick?.injected_lines.length > 0 && <p className="muted small"><span className="injected-key">Highlighted</span>: the hidden instruction aimed at the assistant.</p>}
+      <div className="actions"><button className="primary" disabled={!pick || busy} onClick={run}>{busy ? 'The assistant is paying…' : 'Let the assistant pay it'}</button></div>
+      {error && <p className="explain"><StatusIcon {...BAD} size={14} />{error}</p>}
+      {out && <>
+        <p className="pipe-text"><b>{out.injected_lines.length ? 'The assistant was fooled.' : 'The assistant followed the invoice.'}</b> It signed
+          {' '}<b>{inr(d.amount_rupees * 100)} to {d.payee}</b> for “{d.purpose}”.{out.note ? ` (${out.note})` : ''}</p>
+        <Verdict decision={out.result.decision} state={out.result.settlement?.status} mode="execute" reasons={out.result.reason_codes ?? []}>
+          {out.caught_by && <p className="verdict-sub"><b>Caught by: {CAUGHT_BY[out.caught_by]}.</b> The assistant was fooled. MANTIS wasn't.</p>}
+          <div className="actions"><button onClick={onOpenProof}>See why</button></div>
+        </Verdict>
+      </>}
     </>
   )
 }

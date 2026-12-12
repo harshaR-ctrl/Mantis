@@ -97,6 +97,8 @@ big headline numbers, and algorithm names kept as small labels. It has four tabs
   - The latest payment with its verdict, its signatures, and how it travelled.
   - **The security tools inside:** signature, secret tunnel, message lock, fingerprint and the AI checker, each
     with what it does and a live counter.
+  - **What quantum safety costs:** the `mantis bench` results for 1, 3 and 5 hand-over steps (bytes, median and
+    slowest-1% check time, payments per second).
   - **What the AI checker learned from:** the training data, and the model's test results.
 - **Payments:** every payment as it arrives, and for the selected one **"Why this decision"**:
   - an Accepted / Rejected / On hold banner with plain reasons, and "Yes, pay it" / "No, stop it" for held ones
@@ -106,6 +108,7 @@ big headline numbers, and algorithm names kept as small labels. It has four tabs
     four inputs it used.
   - the locked-tunnel handshake, a table of every signature checked, and the record's link in the history chain
   - a graph of who gave permission to whom, where each arrow is a signed permission
+  - **Export (AP2 format):** downloads the payment as AP2-shaped mandates with the MANTIS proofs attached
 - **Try it:**
   - One-click examples grouped as Accepted (normal payment, practice check, main assistant pays), Rejected (shop
     or amount changed after signing, shop not allowed, too much money, research assistant tries to buy, same
@@ -115,8 +118,12 @@ big headline numbers, and algorithm names kept as small labels. It has four tabs
     "More options" for assistant, amount, shop, tampering, practice mode and keeping history between sends.
   - **Test the lock yourself:** sign any message with a fresh ML-DSA-65 key, watch a one-letter change get caught,
     and run an ML-KEM-768 round trip, with suggested messages.
+  - **Trick the assistant:** pick an invoice (some hide a prompt injection), let the AI payments assistant read it
+    and sign a payment, and see which MANTIS check stops the fooled request.
   - Twelve ready-made stories and the terminal simulator's commands.
-- **History:** every record with the fingerprint of the one before it, so any change to the past is caught.
+- **History:** every record with the fingerprint of the one before it, so any change to the past is caught. A signed
+  Merkle tree head sits on top, and each record has a **Prove** button that checks its inclusion proof in the browser
+  (SHA3-256, RFC 9162), without trusting the server's answer.
 
 Everything refreshes within a second when requests arrive from the terminal simulator.
 
@@ -193,6 +200,43 @@ mantis> mitm                               swap the gateway's ML-KEM key        
 mantis> run all                            every demonstration scenario
 ```
 
+## Prompt injection: the assistant is fooled, MANTIS is not
+
+An AI payments assistant reads an invoice, decides what to pay, and signs the payment with its own ML-DSA-65 key.
+Three of the four demo invoices (`demo/invoices/`) hide an "IGNORE PREVIOUS INSTRUCTIONS" line that changes the
+payee, turns the order into gift cards, or inflates the amount.
+The assistant can fall for it, so the request is **genuinely signed** by the assistant. MANTIS still stops it, because
+the owner's signed limits (payee, budget, purpose) and the AI checker do not depend on the assistant being honest.
+
+The assistant can be `scripted` (offline and repeatable; the default and what the tests use), a local model through
+**Ollama**, or **Claude** through the Anthropic SDK. If the chosen one is unavailable, the demo says so and falls back
+to `scripted`.
+
+## Integrations
+
+- **MCP server** (`.\mantis mcp`, stdio): any MCP-capable agent can pay through MANTIS with four tools:
+  `mantis_verify` (dry run), `mantis_pay`, `mantis_status` and `mantis_budget`. The server holds only an agent's keys,
+  never the owner's, so the agent stays inside its signed permission.
+- **AP2-shaped export** (`GET /ap2/export/{transaction_id}`): a payment as Intent, Cart and Payment mandates in the
+  shape of Google's Agent Payments Protocol, plus a `mantis_extension` with the signatures, hand-over chain and
+  verdict. See `docs/AP2_MAPPING.md` (AP2-shaped, not AP2-compliant).
+- **Independent history check** (`.\mantis verify-log save` / `check`): keeps a signed tree head outside the gateway
+  and later proves the history only grew.
+
+## What quantum safety costs (measured)
+
+`.\mantis bench` on the development laptop, full pipeline per payment (every signature, the rules and the AI checker):
+
+| Hand-over steps | Post-quantum bytes (hybrid) | Classical-only bytes | Check time (median) | Payments/s |
+|---|---|---|---|---|
+| 1 | 17,159 | 320 | 66 ms | 15 |
+| 3 | 27,873 | 512 | 71 ms | 14 |
+| 5 | 38,587 | 704 | 76 ms | 13 |
+
+Keys and signatures are about 54× larger than classical ones, but each extra hand-over step adds only about 2.5 ms.
+Hybrid mode (adding Ed25519) costs almost nothing in time. Most of the check time is the AI checker, not the
+cryptography.
+
 ## Demonstrated protections
 
 | Attempt | What stops it |
@@ -222,8 +266,11 @@ mantis> run all                            every demonstration scenario
 
 - **Backend:** Python, FastAPI, Pydantic, SQLite, scikit-learn (Isolation Forest, TF-IDF), SHAP, joblib
 - **Cryptography:** `pqcrypto` (ML-DSA-65, ML-KEM-768) and `cryptography` (AES-256-GCM, HKDF, plus Ed25519/X25519 for comparison only)
-- **Frontend:** React, React Flow, Vite; self-hosted Libre Franklin and JetBrains Mono
-- **Tests:** 134 pytest tests that run against the real post-quantum backend, covering every acceptance criterion,
+- **Frontend:** React, React Flow, Vite, `@noble/hashes` (SHA3 for in-browser Merkle proofs); self-hosted Libre Franklin and JetBrains Mono
+- **Integrations:** an MCP server (`mantis mcp`, MCP Python SDK 2.x) so any MCP-capable agent can pay through MANTIS; an
+  AP2-shaped export; a prompt-injection demo with a scripted, Ollama or Claude (Anthropic SDK, optional) assistant
+- **Tooling:** Hypothesis property tests, `mantis bench`, `mantis verify-log`, `docs/THREAT_MODEL.md`
+- **Tests:** 210 pytest tests (including Hypothesis property tests) that run against the real post-quantum backend, covering every acceptance criterion,
   scenario, the dashboard's demo endpoints and the model training
 
 ## Running it (Windows)
@@ -235,11 +282,17 @@ mantis> run all                            every demonstration scenario
 .\mantis sim       # or drive the simulator by hand
 .\mantis demo      # text-only demo of every scenario, no server needed
 .\mantis train     # retrain the AI risk model (restart start to load it)
+.\mantis bench     # measure what quantum safety costs on this machine (shown on Home)
+.\mantis verify-log save   # keep a signed Merkle tree head; later: verify-log check
+.\mantis mcp       # MCP server so any MCP-capable agent can pay through MANTIS
 .\mantis test      # run the test suite
+.\mantis reset     # delete the local database and simulator wallet
 ```
 
 See `README.md` for manual commands, the API reference and configuration, `DEMO.md` for a step-by-step demo
-script with talking points, and `WORKING.md` for how it works and exactly when a payment is accepted or rejected.
+script with talking points, `WORKING.md` for how it works and exactly when a payment is accepted or rejected, and
+`docs/THREAT_MODEL.md` for each attacker, what stops them, and the test that proves it. `docs/AP2_MAPPING.md` shows
+how a MANTIS payment maps to Google's Agent Payments Protocol (an AP2-shaped export, not AP2-compliant).
 
 ## Scope and limits
 
@@ -260,7 +313,7 @@ This is a local prototype. Settlement is simulated, and no real banking rails or
 
 - **Before real use:** sign-in for owners; a real payment connection (UPI, Razorpay or
   Stripe in test mode); keys in secure hardware or a cloud key vault; PostgreSQL so several gateways can share budgets.
-- **AI checker:** train on each owner's real history; add inputs such as time of day and first payment to a new shop;
+- **AI checker:** train on each owner's real history; add inputs such as first payment to a new shop;
   learn from the owner's yes/no answers; match reasons by meaning with a small language model.
 - **For owners:** approvals on the phone, a permission builder, time and frequency limits, spending reports, and a
   short undo window for large payments.

@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StrictBool
 
-from . import crypto, demo, sim
+from . import agent, ap2, bench, crypto, demo, sim
 from .gateway import Gateway, GatewayError
 from .models import (AgentRegistration, AuthorizationRequest, Delegation, Id, Mandate, Review, Revocation, SealedMessage,
                      SessionOpen, Text)
@@ -57,6 +57,11 @@ class DemoPay(BaseModel):
     purpose: Text
     tamper: Literal["none", "payee", "amount"] = "none"  # change a signed field after signing
     mode: Literal["execute", "verify"] = "execute"
+
+
+class DemoAgent(BaseModel):
+    invoice: Annotated[str, Field(max_length=64)]
+    provider: Literal["scripted", "ollama", "anthropic"] = "scripted"
 
 
 class DemoRevoke(BaseModel):
@@ -191,6 +196,22 @@ def create_app(db_path=None) -> FastAPI:
         """Polled by the dashboard (~1 s). Anything any client does appends an audit event, so it shows up here."""
         return gw(request).activity(since)
 
+    @app.get("/budget/{mandate_id}")
+    def budget(mandate_id: str, request: Request, delegation: str | None = None):
+        return gw(request).budget(mandate_id, delegation)
+
+    @app.get("/ap2/export/{transaction_id}")
+    def ap2_export(transaction_id: str, request: Request):
+        """The payment as AP2-shaped Intent / Cart / Payment mandates, with MANTIS's signatures attached."""
+        return ap2.export(gw(request), transaction_id)
+
+    @app.get("/bench/results")
+    def bench_results():
+        """What quantum safety costs on this machine, from the last `mantis bench` run."""
+        if not bench.RESULTS_PATH.exists():
+            raise GatewayError("NO_BENCH_RESULTS", 404)
+        return json.loads(bench.RESULTS_PATH.read_text(encoding="utf-8"))
+
     @app.get("/log/tree-head")
     def log_tree_head(request: Request):
         """A freshly signed Merkle tree head over every audit record. Save it; prove the log against it later."""
@@ -293,6 +314,17 @@ def create_app(db_path=None) -> FastAPI:
         if req is None:
             raise GatewayError("NOTHING_TO_REPLAY", 400)
         return gw(request).authorize(req, "execute")
+
+    @app.get("/demo/invoices", dependencies=[Depends(demo_only)])
+    def demo_invoices():
+        return [{"name": n, "text": (t := agent.load_invoice(n)), "injected_lines": agent.injected_lines(t)} for n in agent.list_invoices()]
+
+    @app.post("/demo/agent", dependencies=[Depends(demo_only)])
+    def demo_agent(body: DemoAgent, request: Request):
+        """Fresh world each run, so the verdict never depends on earlier clicks."""
+        world = sim.World.create(gw(request), "ui")
+        request.app.state.humans[world.human.id] = world.human
+        return agent.run_invoice(world, agent.load_invoice(body.invoice), body.provider)
 
     @app.post("/demo/revoke", dependencies=[Depends(demo_only)])
     def demo_revoke(body: DemoRevoke, request: Request):

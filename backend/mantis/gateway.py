@@ -693,6 +693,26 @@ class Gateway:
             leaves = self._leaves(second)
             return {"first": first, "second": second, "proof": [p.hex() for p in merkle.consistency_proof(first, leaves)]}
 
+    def budget(self, mandate_id, delegation_id=None):
+        """Committed (settled + held) and remaining amounts, in paise, for a mandate and optionally one delegation."""
+        with self.lock:
+            row = self.db.execute("SELECT body FROM mandates WHERE id=?", (mandate_id,)).fetchone()
+            if not row:
+                raise GatewayError("MANDATE_NOT_FOUND", 404)
+            m = Mandate.model_validate_json(row[0])
+            spent = self._committed("mandate_id=?", (mandate_id,))
+            out = {"mandate_id": mandate_id, "mandate_budget": m.max_budget, "mandate_committed": spent,
+                   "mandate_remaining": max(0, m.max_budget - spent)}
+            if delegation_id:
+                drow = self.db.execute("SELECT body FROM delegations WHERE id=? AND mandate_id=?", (delegation_id, mandate_id)).fetchone()
+                if not drow:
+                    raise GatewayError("DELEGATION_NOT_FOUND", 404)
+                d = Delegation.model_validate_json(drow[0])
+                dspent = self._committed("EXISTS (SELECT 1 FROM json_each(delegation_chain) WHERE value=?)", (delegation_id,))
+                out |= {"delegation_id": delegation_id, "delegation_budget": d.max_budget, "delegation_committed": dspent,
+                        "delegation_remaining": max(0, min(d.max_budget - dspent, out["mandate_remaining"]))}
+            return out
+
     def chain_status(self):
         with self.lock:
             full = self._chain_anchor is None or time.monotonic() - self._last_full_check >= self.audit_full_check_seconds

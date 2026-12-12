@@ -48,7 +48,7 @@ within about 0.15 s. Or drive it by hand:
 .\mantis sim pay 25000 --tamper-to Vendor-B     # or one-shot commands
 ```
 
-Other commands: `.\mantis demo` (text demo, no server), `.\mantis train` (retrain and sign the AI risk model),
+Other commands: `.\mantis bench` (measure what quantum safety costs here; shown on Home), `.\mantis demo` (text demo, no server), `.\mantis train` (retrain and sign the AI risk model),
 `.\mantis test`, `.\mantis reset` (wipe the local DB and wallet), and `.\mantis help`. Use `$env:MANTIS_PORT=8001`
 for another port.
 
@@ -64,7 +64,7 @@ Requires Python 3.11+ and Node 18+.
 python -m venv .venv
 .venv/Scripts/python -m pip install -r backend/requirements.txt      # macOS/Linux: .venv/bin/python
 cd backend
-../.venv/Scripts/python -m pytest -q                                  # 134 tests
+../.venv/Scripts/python -m pytest -q                                  # 210 tests
 ../.venv/Scripts/python -m mantis.train                               # train + sign the risk model (~/.mantis key)
 ../.venv/Scripts/python -m mantis.demo                                # CLI demo: 1 valid + 10 attacks + 1 challenge
 
@@ -92,6 +92,8 @@ mantis> pay 9000 --purpose "gift cards for a crypto wallet"   # CHALLENGE
 mantis> review T-xxxxxxxx --approve             # the human's ML-DSA-signed approval -> SETTLED
 mantis> revoke procurement                      # owner-signed revocation + containment of its delegations
 mantis> mitm                                    # attack: swapped gateway key is refused (pinned identity)
+mantis> agent invoice 2_redirect_payee.txt      # an AI assistant is fooled by a hidden instruction; MANTIS rejects it
+mantis> agent invoice 3_gift_cards.txt --provider anthropic   # same with Claude (pip install anthropic; ant auth login)
 mantis> run all --delay 2                       # every attack scenario, fresh agents each
 ```
 
@@ -106,6 +108,26 @@ identity fingerprint in it; every later session checks the gateway's signed ML-K
 to connect on any mismatch.
 
 For frontend development, run `npm run dev` in `frontend/` while uvicorn is running. Vite proxies `/api` to port 8000.
+
+## MANTIS as an MCP server
+
+`.\mantis mcp` (or `python -m mantis_mcp` in `backend/`) serves four tools over stdio: `mantis_verify` (dry run),
+`mantis_pay` (signs with the wallet's payments assistant and sends over a pinned ML-KEM-768 session), `mantis_status`
+and `mantis_budget`. It acts as one assistant from the simulator wallet (run `mantis sim setup` first) and erases the
+owner's and other assistants' secret keys from memory as soon as the wallet is read. Example client configuration:
+
+```json
+{
+  "mcpServers": {
+    "mantis": {
+      "command": "C:\\path\\to\\Mantis\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "mantis_mcp"],
+      "cwd": "C:\\path\\to\\Mantis\\backend",
+      "env": {"MANTIS_URL": "http://127.0.0.1:8000", "MANTIS_WALLET": ".mantis-wallet.json"}
+    }
+  }
+}
+```
 
 ## Layout
 
@@ -142,6 +164,8 @@ frontend/      React + React Flow security console
 | GET | `/transactions/{id}` | All verify and execute attempts |
 | GET | `/sessions/kem-public-key` | `{bundle, identity_public_key, identity_key_sha3}`: the ML-KEM-768 key, its key ID, creation and expiry, signed by the gateway's ML-DSA-65 identity key (context `MANTIS/v1/gateway-kem`) |
 | POST | `/sessions` | Opens a session from an ML-KEM ciphertext signed by the agent. It must name the current bundle's SHA3-256 (`bundle_sha3`), which is also bound into the HKDF session key. |
+| GET | `/ap2/export/{transaction_id}` | The payment as AP2-shaped Intent / Cart / Payment mandates plus `mantis_extension` (signatures, hand-over chain, verdict); see `docs/AP2_MAPPING.md` |
+| GET | `/bench/results` | The last `mantis bench` results |
 | GET | `/log/tree-head` | A freshly signed Merkle tree head (`MANTIS/v1/tree-head`, ML-DSA-65 by the gateway identity) over every audit record; also published automatically every 64 records |
 | GET | `/log/inclusion/{seq}?tree_size=` | Merkle inclusion proof for one audit record, plus the record so the verifier can recompute its SHA3-256 |
 | GET | `/log/consistency?from=&to=` | Merkle consistency proof: the first tree is a prefix of the second |
@@ -165,6 +189,9 @@ chain), `beneficiary_index` (the payee's position in that scope's signed list) a
 4. **ALLOW**: otherwise. Only this path, or an approved review, reaches simulated settlement.
 
 ## Assumptions and limits
+
+See [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) for each attacker, the layer that stops them, the test or demo that
+proves it, and what remains out of scope.
 
 - Amounts are integer paise. Signed timestamps use `YYYY-MM-DDTHH:MM:SSZ`.
 - The mandate carries a `grantee_agent_id` field, which the doc's example omits, so the authority chain has a defined root.

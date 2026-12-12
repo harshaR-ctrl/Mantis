@@ -136,6 +136,14 @@ applies.
 
 ---
 
+## What the intent signature does and doesn't prove
+
+The assistant's signature proves the request **wasn't changed after the assistant signed it**. It cannot prove the
+assistant wasn't fooled *before* signing: a prompt-injected assistant signs exactly what it was tricked into. What stops
+a hijacked assistant is everything around the signature: the owner's signed limits (payee list, budget, action, expiry),
+the cited authority, and the AI checker that holds unusual payments for the owner. The Try it tab's "Trick the
+assistant" (and `mantis sim agent invoice ...`) shows this with four sample invoices in `demo/invoices/`.
+
 ## Why this beats a normal API-key check
 
 - **Prompt injection:** if an agent is injected into changing "Vendor-A" to "Vendor-B", its credentials are still

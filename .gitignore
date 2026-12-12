@@ -13,3 +13,5 @@ backend/keys/
 backend/config/
 backend/data/
 .mantis-treehead.json
+.hypothesis/
+bench/results.json
